@@ -1733,195 +1733,41 @@ def run_extraction(settings_service: SettingsService, export_method: str):
 
 
 def build_geometry_and_features():
-    """Build ee.Geometry and ee.FeatureCollection from session state inputs."""
-    import ee
-    geometry_service = GeometryService()
-
+    """(ee geometry, ee FeatureCollection) from the active ROI tab, or (None, None)."""
     # ROI authority: build ONLY from the active roi_method tab. Data parked
     # in inactive tabs stays in session state but is ignored here.
     source = active_geometry_source()
 
     if source == 'Points':
-        # Manual points from the Point Coordinates tab only
         points = st.session_state.get('selected_points', [])
         if not points:
             return None, None
-
-        # Create features with point IDs
-        features = []
-        for i, p in enumerate(points):
-            point = ee.Geometry.Point([p['lon'], p['lat']])
-            feature = ee.Feature(point, {
-                'point_id': i + 1,
-                'latitude': p['lat'],
-                'longitude': p['lon']
-            })
-            features.append(feature)
-        
-        feature_collection = ee.FeatureCollection(features)
-        
-        if len(points) == 1:
-            geometry = ee.Geometry.Point([points[0]['lon'], points[0]['lat']])
-        else:
-            coords = [[p['lon'], p['lat']] for p in points]
-            geometry = ee.Geometry.MultiPoint(coords)
-        
-        return geometry, feature_collection
+        return GeeService.points_collection(
+            [(i + 1, p['lat'], p['lon']) for i, p in enumerate(points)])
 
     if source == 'Shapefile':
-        # Imported file only (lazy: reads file on-demand, not from session state)
+        # Only a file that was loaded (Load File) counts: a path that was
+        # browsed but not loaded has no geodata yet.
         imported = st.session_state.get('imported_geodata')
         import_path = st.session_state.get('uploaded_shapefile')
-        if imported and import_path:
-            geo_type = imported['type']
+        if not (imported and import_path):
+            return None, None
+        # Same tolerance as the map preview slider (shapes only)
+        simplify = (st.session_state.get('simplify_tol_import', SIMPLIFY_DEFAULT_IMPORT)
+                    if imported['type'] == 'shapes' else 0.0)
+        gdf = GeometryService().load_file(import_path, simplify_tolerance=simplify)
+        id_col = st.session_state.get('feature_id_column', '(auto index)')
+        id_col = id_col if id_col in gdf.columns else None
+        if imported['type'] == 'points':
+            return GeeService.points_collection(GeometryService.point_rows(gdf, id_col))
+        return GeeService.shapes_collection(GeometryService.shape_rows(gdf, id_col))
 
-            # Same tolerance as the map preview slider (shapes only)
-            simplify = st.session_state.get('simplify_tol_import', SIMPLIFY_DEFAULT_IMPORT) if geo_type == 'shapes' else 0.0
-            gdf = geometry_service.load_file(import_path, simplify_tolerance=simplify)
-
-            # Determine which column to use as feature identifier
-            id_col = st.session_state.get('feature_id_column', '(auto index)')
-            use_column = id_col != '(auto index)' and id_col in gdf.columns
-
-            if geo_type == 'points':
-                # Treat as individual points (like manual point entry)
-                features = []
-                point_id = 1
-                for _, row in gdf.iterrows():
-                    geom = row.geometry
-                    if geom.geom_type == 'MultiPoint':
-                        for sub_pt in geom.geoms:
-                            props = {
-                                'point_id': row[id_col] if use_column else point_id,
-                                'latitude': sub_pt.y,
-                                'longitude': sub_pt.x
-                            }
-                            feature = ee.Feature(
-                                ee.Geometry.Point([sub_pt.x, sub_pt.y]), props
-                            )
-                            features.append(feature)
-                            point_id += 1
-                    else:
-                        props = {
-                            'point_id': row[id_col] if use_column else point_id,
-                            'latitude': geom.y,
-                            'longitude': geom.x
-                        }
-                        feature = ee.Feature(
-                            ee.Geometry.Point([geom.x, geom.y]), props
-                        )
-                        features.append(feature)
-                        point_id += 1
-
-                feature_collection = ee.FeatureCollection(features)
-                geometry = feature_collection.geometry()
-                return geometry, feature_collection
-
-            else:
-                # Treat as shapes (polygons / lines) — already simplified
-                features = []
-                for idx, row in enumerate(gdf.itertuples()):
-                    geom_dict = row.geometry.__geo_interface__
-                    ee_geom = ee.Geometry(geom_dict)
-                    # Use selected column value or numeric index as feature_id
-                    if use_column:
-                        fid = getattr(row, id_col, idx + 1)
-                    else:
-                        fid = idx + 1
-                    feature = ee.Feature(ee_geom, {
-                        'feature_id': fid,
-                        'source': 'shapefile'
-                    })
-                    features.append(feature)
-
-                feature_collection = ee.FeatureCollection(features)
-                geometry = feature_collection.geometry()
-                return geometry, feature_collection
-
-        # Legacy fallback: shapefile path without parsed geodata
-        shapefile_path = st.session_state.get('uploaded_shapefile')
-        if shapefile_path and not imported:
-            geometry = geometry_service.parse_geometry(shapefile_path, 'shapefile')
-            feature_collection = ee.FeatureCollection([ee.Feature(geometry, {'source': 'shapefile'})])
-            return geometry, feature_collection
-
+    # GADM tab: the regions loaded in the GADM section (with their GeoDataFrame)
+    sel = st.session_state.get('gadm_selection')
+    if not sel or 'gdf' not in sel:
         return None, None
-
-    # GADM tab only
-    gadm_selection = st.session_state.get('gadm_selection')
-    if gadm_selection and 'gdf' in gadm_selection:
-        # Use the cached GeoDataFrame
-        gdf = gadm_selection['gdf']
-        
-        # WORKAROUND for pygadm pandas compatibility bug:
-        # Cannot use gdf.__geo_interface__ or subset the gdf
-        # Instead, access geometry series directly and build EE features manually
-        
-        # Same tolerance as the map preview slider (avoids GEE payload limits)
-        tol = st.session_state.get('simplify_tol_gadm', SIMPLIFY_DEFAULT_GADM)
-        simplified_geoms = gdf.geometry.simplify(tolerance=tol) if tol > 0 else gdf.geometry
-        
-        # Build EE features from each geometry
-        ee_features = []
-        
-        # Helper to convert numpy/pandas types to standard python types for JSON serialization
-        def convert_types(obj):
-            if isinstance(obj, (int, float, str, bool, type(None))):
-                return obj
-            if hasattr(obj, 'item'): 
-                return obj.item()
-            return str(obj)
-
-        for i in range(len(gdf)):
-            # Get geometry
-            geom = simplified_geoms.iloc[i]
-            
-            # Get properties for this feature
-            # We use the original gdf to get properties
-            props = gdf.iloc[i].drop('geometry').to_dict()
-            
-            # Filter and sanitise properties
-            # User request: Keep only GID_* and NAME_* columns from GADM
-            clean_props = {}
-            for k, v in props.items():
-                # Check if column starts with GID_ or NAME_
-                if k.startswith(('GID_', 'NAME_')):
-                    clean_props[k] = convert_types(v)
-            
-            # Add basic metadata
-            clean_props.update({
-                'source': 'gadm',
-                'feature_id': i + 1,
-                'country': gadm_selection.get('name', ''),
-                'admin_level': gadm_selection.get('admin_level', 0)
-            })
-
-            # Convert shapely geometry to GeoJSON dict
-            geom_dict = geom.__geo_interface__
-            
-            # Create EE geometry from GeoJSON
-            ee_geom = ee.Geometry(geom_dict)
-            
-            # Create feature with all properties
-            ee_feature = ee.Feature(ee_geom, clean_props)
-            ee_features.append(ee_feature)
-        
-        # Create FeatureCollection
-        feature_collection = ee.FeatureCollection(ee_features)
-        
-        # Get geometry as union of all features
-        geometry = feature_collection.geometry()
-        
-        return geometry, feature_collection
-    elif gadm_selection:
-        # Fallback to GeometryService if no gdf in selection
-        geometry = geometry_service.parse_geometry(gadm_selection, 'gadm')
-        feature_collection = ee.FeatureCollection([ee.Feature(geometry, {
-            'source': 'gadm',
-            'country': gadm_selection.get('name', ''),
-            'admin_level': gadm_selection.get('admin_level', 0)
-        })])
-        return geometry, feature_collection
-    
-    return None, None
+    # Same tolerance as the map preview slider (avoids GEE payload limits)
+    tol = st.session_state.get('simplify_tol_gadm', SIMPLIFY_DEFAULT_GADM)
+    return GeeService.shapes_collection(GeometryService.gadm_rows(
+        sel['gdf'], tol, sel.get('name', ''), sel.get('admin_level', 0)))
 

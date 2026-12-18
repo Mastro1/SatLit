@@ -55,6 +55,24 @@ def switch_account():
     reset()
 
 
+def points_collection(points):
+    """points: [(point_id, lat, lon)] -> (geometry, FeatureCollection)."""
+    import ee
+    fc = ee.FeatureCollection([
+        ee.Feature(ee.Geometry.Point([lon, lat]),
+                   {'point_id': pid, 'latitude': lat, 'longitude': lon})
+        for pid, lat, lon in points
+    ])
+    return fc.geometry(), fc
+
+
+def shapes_collection(shapes):
+    """shapes: [(geojson_geometry, properties)] -> (geometry, FeatureCollection)."""
+    import ee
+    fc = ee.FeatureCollection([ee.Feature(ee.Geometry(g), props) for g, props in shapes])
+    return fc.geometry(), fc
+
+
 def recent_tasks(limit=5):
     import ee
     return ee.data.getTaskList()[:limit]
