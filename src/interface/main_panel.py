@@ -7,7 +7,6 @@ Contains the primary extraction pipeline UI with 4 sections:
 4. Execution (HOW) - Run extraction
 """
 import streamlit as st
-import ee
 import json
 from pathlib import Path
 import os
@@ -32,15 +31,8 @@ from src.infrastructure.utils.maps_url_parser import (
 
 
 # Single source of truth for reducers: dropdown options come from here
-# (list(_REDUCERS)) and extraction resolves names through it.
-_REDUCERS = {
-    'mean': ee.Reducer.mean,
-    'sum': ee.Reducer.sum,
-    'max': ee.Reducer.max,
-    'min': ee.Reducer.min,
-    'median': ee.Reducer.median,
-    'first': ee.Reducer.first,
-}
+# and extraction resolves each name to ee.Reducer.<name> (ee is imported lazily).
+_REDUCERS = ('mean', 'sum', 'max', 'min', 'median', 'first')
 
 
 def _doy_label(doy: int) -> str:
@@ -640,8 +632,6 @@ def render_roi_section(loaded_settings: dict):
         horizontal=True,
         key="roi_method"
     )
-    
-    geometry_service = GeometryService()
     
     if "📍 Point" in roi_method:
         render_point_input(loaded_settings)
@@ -1465,6 +1455,7 @@ def render_local_result():
 
 def run_extraction(settings_service: SettingsService, export_method: str):
     """Execute the GEE extraction - outputs CSV with time-series data."""
+    import ee
     with st.spinner("Submitting task to Google Earth Engine..."):
         try:
             # Validate inputs
@@ -1550,7 +1541,7 @@ def run_extraction(settings_service: SettingsService, export_method: str):
             )
 
             # Unknown names fall back to mean (same as before).
-            reducer = _REDUCERS.get(reducer_name, ee.Reducer.mean)()
+            reducer = getattr(ee.Reducer, reducer_name if reducer_name in _REDUCERS else 'mean')()
             
             # Detect whether the selected dataset has sub-daily (hourly) cadence
             is_hourly = selected_satellite.get('isHourly', False)
@@ -1742,6 +1733,7 @@ def run_extraction(settings_service: SettingsService, export_method: str):
 
 def build_geometry_and_features():
     """Build ee.Geometry and ee.FeatureCollection from session state inputs."""
+    import ee
     geometry_service = GeometryService()
 
     # ROI authority: build ONLY from the active roi_method tab. Data parked

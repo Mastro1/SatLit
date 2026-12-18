@@ -13,7 +13,6 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-import ee
 
 logger = logging.getLogger(__name__)
 
@@ -73,9 +72,14 @@ def format_duration(start_iso, end_iso) -> str:
     return " ".join(parts)
 
 
+def _get_operation(name):
+    import ee  # lazy: keeps ee off the page-load import path
+    return ee.data.getOperation(name)
+
+
 class TaskWatcher:
-    def __init__(self, fetch=ee.data.getOperation, notify=desktop_notify):
-        self._fetch = fetch
+    def __init__(self, fetch=None, notify=desktop_notify):
+        self._fetch = fetch or _get_operation
         self._notify = notify
         self._pending = {}  # operation name -> {"desc", "announce", "fails"}
         self._lock = threading.Lock()

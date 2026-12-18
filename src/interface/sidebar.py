@@ -8,10 +8,9 @@ import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import ee
 import streamlit as st
 
-from src.domain.extractors.BaseExtractor import BaseExtractor
+from src.interface import background
 from src.infrastructure.persistence.HistoryManager import HistoryManager
 from src.infrastructure.persistence.PresetManager import PresetManager
 from src.infrastructure.persistence.PresetSerializer import (
@@ -62,6 +61,35 @@ def render(settings_service):
         render_history_loader()
 
 
+# ee's connection lives in the server process, not the browser session: a page
+# refresh (new session) reuses it instead of connecting again.
+_connected_project = None
+
+
+def _connect_gee(project_id):
+    """Runs in a background thread; raises on failure."""
+    global _connected_project
+    _connected_project = None  # ee's state is about to point elsewhere
+    import ee
+    try:
+        ee.Initialize(project=project_id)
+    except ee.EEException:
+        ee.Authenticate()
+        ee.Initialize(project=project_id)
+    # Re-initializing an already-initialized ee accepts any project without a
+    # server call; one tiny request makes a wrong/missing project fail here.
+    ee.Number(1).getInfo()
+    _connected_project = project_id
+
+
+def _reset_gee_connection():
+    """Next run connects again from scratch (new project or new credentials)."""
+    global _connected_project
+    _connected_project = None
+    st.session_state.gee_initialized = False
+    st.session_state.pop('gee_future', None)
+
+
 def render_auth_status(settings_service):
     """Checks and displays GEE Auth status with proper initialization."""
     project_id = settings_service.get_setting("gee", "project_id", "my-project")
@@ -71,26 +99,22 @@ def render_auth_status(settings_service):
         st.session_state.gee_initialized = False
         st.session_state.gee_error = None
     
-    # Try to initialize if not already done
+    # Connect in the background so the page renders meanwhile. A failed attempt
+    # stays in session_state (no auto-retry); Reconnect / a project change clears it.
+    if not st.session_state.gee_initialized and _connected_project == project_id:
+        st.session_state.gee_initialized = True
+        st.session_state.gee_error = None
     if not st.session_state.gee_initialized:
-        try:
-            ee.Initialize(project=project_id)
+        fut = background.start_once('gee_future', _connect_gee, project_id)
+        if not fut.done():
+            st.info(f"🟡 Connecting to GEE: `{project_id}`…")
+            return
+        if fut.exception() is None:
             st.session_state.gee_initialized = True
             st.session_state.gee_error = None
-        except ee.EEException as e:
-            # Try to authenticate first
-            try:
-                ee.Authenticate()
-                ee.Initialize(project=project_id)
-                st.session_state.gee_initialized = True
-                st.session_state.gee_error = None
-            except Exception as auth_err:
-                st.session_state.gee_initialized = False
-                st.session_state.gee_error = str(auth_err)
-        except Exception as e:
-            st.session_state.gee_initialized = False
-            st.session_state.gee_error = str(e)
-    
+        else:
+            st.session_state.gee_error = str(fut.exception())
+
     # Display status
     if st.session_state.gee_initialized:
         st.success(f"🟢 GEE Connected: `{project_id}`")
@@ -100,9 +124,11 @@ def render_auth_status(settings_service):
             st.caption(f"Error: {st.session_state.gee_error[:50]}...")
         
         if st.button("🔄 Reconnect", use_container_width=True):
+            st.session_state.pop('gee_future', None)
             try:
+                import ee
                 ee.Authenticate()
-                ee.Initialize(project=project_id)
+                _connect_gee(project_id)
                 st.session_state.gee_initialized = True
                 st.session_state.gee_error = None
                 st.rerun()
@@ -137,7 +163,20 @@ def settings_dialog(settings_service):
         value=current_drive_folder,
         help="Folder name in your Google Drive for exports"
     )
-    
+
+    if st.button("🔑 Switch Google account", use_container_width=True,
+                 help="Sign in to Earth Engine again, e.g. with a different Google account. "
+                      "Opens a Google sign-in page in your browser."):
+        import ee
+        with st.spinner("Waiting for Google sign-in in your browser…"):
+            try:
+                ee.Authenticate(force=True)
+            except Exception as e:
+                st.error(f"Sign-in failed: {e}")
+            else:
+                _reset_gee_connection()
+                st.rerun()
+
     st.markdown("### Local Paths")
 
     # Local download folder
@@ -194,7 +233,7 @@ def settings_dialog(settings_service):
 
             # Force re-initialization if project changed
             if new_project != current_project:
-                st.session_state.gee_initialized = False
+                _reset_gee_connection()
 
             st.success("✅ Settings saved!")
             st.rerun()
@@ -313,6 +352,7 @@ def render_task_monitor():
 
     if st.button("🔄 Refresh Tasks", use_container_width=True):
         try:
+            from src.domain.extractors.BaseExtractor import BaseExtractor
             tasks = BaseExtractor.monitor_tasks(limit=5)
             if tasks:
                 for task in tasks:

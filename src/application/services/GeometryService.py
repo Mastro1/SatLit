@@ -1,10 +1,8 @@
-import ee
-import geopandas as gpd
+# Heavy libs (ee, geopandas, pygadm) are imported inside the methods: this module
+# loads on every page view, the libs only matter once a file/region is processed.
+from __future__ import annotations
+
 import json
-import os
-from pathlib import Path
-import pygadm
-from shapely import force_2d
 
 class GeometryService:
     def __init__(self):
@@ -17,6 +15,7 @@ class GeometryService:
         Returns:
             dict: {'type': 'points'|'shapes', 'n_features': int, 'geom_types': list[str]}
         """
+        import geopandas as gpd
         try:
             gdf = gpd.read_file(file_path)
             
@@ -51,6 +50,8 @@ class GeometryService:
             simplify_tolerance: If > 0, simplify shape geometries (degrees). 
                                 Use ~0.01 for GEE export to avoid payload limits.
         """
+        import geopandas as gpd
+        from shapely import force_2d
         gdf = gpd.read_file(file_path)
         
         if gdf.empty:
@@ -99,6 +100,7 @@ class GeometryService:
 
     def _parse_point(self, data: dict) -> ee.Geometry:
         """Parses lat/lon dictionary."""
+        import ee
         try:
             lat = float(data.get('lat'))
             lon = float(data.get('lon'))
@@ -110,6 +112,8 @@ class GeometryService:
         """
         Parses a shapefile or GeoJSON using geopandas and converts to ee.Geometry.
         """
+        import ee
+        import geopandas as gpd
         try:
             gdf = gpd.read_file(file_path)
             
@@ -153,6 +157,8 @@ class GeometryService:
         Retrieves geometry using pygadm.
         data expected keys: 'country', 'admin_level', 'region'
         """
+        import ee
+        import pygadm
         try:
             # Example usage of pygadm (pseudocode as specific API might vary)
             # pygadm.get_items(name=country, content_level=1)
