@@ -14,7 +14,7 @@ import threading
 from datetime import datetime, date, timedelta
 
 from src.infrastructure.configuration.SettingsService import SettingsService
-from src.application.services import GeeService
+from src.application.services import ExtractionService, GeeService
 from src.application.services.GeometryService import GeometryService
 from src.infrastructure.persistence.HistoryManager import HistoryManager
 from src.infrastructure.notifications.TaskWatcher import TaskWatcher
@@ -31,10 +31,6 @@ from src.infrastructure.utils.maps_url_parser import (
 )
 
 
-# Single source of truth for reducers: dropdown options come from here
-# and extraction resolves each name to ee.Reducer.<name> (ee is imported lazily).
-_REDUCERS = ('mean', 'sum', 'max', 'min', 'median', 'first')
-
 
 def _doy_label(doy: int) -> str:
     """DOY -> '15 Aug' on a non-leap reference year (2001)."""
@@ -42,16 +38,6 @@ def _doy_label(doy: int) -> str:
     # 1 day earlier (15 Aug -> 14 Aug). Store month/day + per-year filterDate
     # ranges if exact calendar days ever matter.
     return (date(2001, 1, 1) + timedelta(days=doy - 1)).strftime("%d %b")
-
-
-def _doy_ranges(start_doy: int, end_doy: int) -> list:
-    """DOY window -> inclusive dayOfYear ranges. End 365 (31 Dec) also
-    takes DOY 366 so leap-year 31 Dec is not dropped."""
-    def _hi(d):
-        return 366 if d == 365 else d
-    if start_doy <= end_doy:
-        return [(start_doy, _hi(end_doy))]
-    return [(start_doy, 366), (1, end_doy)]  # cross-year season
 
 
 _DOYS = list(range(1, 366))
@@ -595,7 +581,7 @@ def render_data_source_section(satellites: list, loaded_settings: dict):
                 "The reducer defines how those pixel values are aggregated — e.g. &quot;mean&quot; averages all "
                 "pixel values within the shape, &quot;max&quot; takes the highest value, etc."
             )
-            reducers = list(_REDUCERS)
+            reducers = list(ExtractionService.REDUCERS)
             
             for band_name in selected_bands:
                 col1, col2 = st.columns([2, 1])
@@ -1455,25 +1441,23 @@ def render_local_result():
 
 
 def run_extraction(settings_service: SettingsService, export_method: str):
-    """Execute the GEE extraction - outputs CSV with time-series data."""
-    import ee
+    """Validate the form, run the extraction (ExtractionService) and show the result."""
     with st.spinner("Submitting task to Google Earth Engine..."):
         try:
-            # Validate inputs
             selected_satellite = st.session_state.get('selected_satellite')
             selected_bands = st.session_state.get('selected_bands', [])
             selected_points = st.session_state.get('selected_points', [])
             date_config = st.session_state.get('date_config', {})
             band_selections = st.session_state.get('band_selections', {})
-            
+
             if not selected_satellite:
                 st.error("Please select a satellite/dataset")
                 return
-            
+
             if not selected_bands:
                 st.error("Please select at least one band")
                 return
-            
+
             # ROI authority: only the active roi_method tab is validated and
             # extracted; stale data parked in inactive tabs never qualifies.
             geometry_source = active_geometry_source()
@@ -1488,248 +1472,108 @@ def run_extraction(settings_service: SettingsService, export_method: str):
             elif not st.session_state.get('gadm_selection'):
                 st.error("Please select a region under 🗺️ GADM Admin before extracting.")
                 return
-            
-            # Initialize GEE if needed
+
             project_id = settings_service.get_setting("gee", "project_id")
             try:
                 GeeService.ensure_connected(project_id)
             except Exception as e:
                 st.error(f"Failed to connect to GEE. Please check authentication. ({e})")
                 return
-            
-            # Build geometry and feature collection
+
             geometry, features = build_geometry_and_features()
             if geometry is None:
                 st.error("Failed to build geometry from inputs")
                 return
-            
-            # Build image collection
-            collection_id = selected_satellite['ee_collection_name']
-            collection = ee.ImageCollection(collection_id)
-            
-            # Apply date filters
-            start_date = f"{date_config['start_year']}-01-01"
-            # filterDate end is exclusive: 1 Jan of the next year keeps
-            # 31 Dec of the End Year.
-            end_date = f"{int(date_config['end_year']) + 1}-01-01"
-            collection = collection.filterDate(start_date, end_date)
-            
-            # Apply DOY filter if not full year
-            if date_config.get('start_doy', 1) != 1 or date_config.get('end_doy', 365) != 365:
-                start_doy = date_config['start_doy']
-                end_doy = date_config['end_doy']
-                
-                _filters = [ee.Filter.dayOfYear(lo, hi)
-                            for lo, hi in _doy_ranges(start_doy, end_doy)]
-                collection = collection.filter(
-                    _filters[0] if len(_filters) == 1 else ee.Filter.Or(*_filters))
 
-            # Filter by bounds
-            collection = collection.filterBounds(geometry)
-            
-            # Select only needed bands
-            collection = collection.select(selected_bands)
-            
-            # Build the reducer based on band selections
-            # We'll use the same reducer for all bands (most common case)
-            # or combine multiple reducers
-            # NOTE: resolve through selected_bands in order, not raw dict order:
-            # band_selections accumulates entries from previously viewed
-            # datasets, so values()[0] could be a stale band's reducer.
+            # One reducer for all bands. Resolve through selected_bands in
+            # order, not raw dict order: band_selections keeps entries from
+            # previously viewed datasets, so values()[0] could be stale.
             reducer_name = next(
                 (band_selections[b] for b in selected_bands if b in band_selections),
                 'mean',
             )
+            table = ExtractionService.build_table(
+                selected_satellite, selected_bands, reducer_name, date_config, geometry, features)
+            columns = ExtractionService.column_order(
+                selected_satellite.get('isHourly', False),
+                _spatial_columns(geometry_source), selected_bands)
 
-            # Unknown names fall back to mean (same as before).
-            reducer = getattr(ee.Reducer, reducer_name if reducer_name in _REDUCERS else 'mean')()
-            
-            # Detect whether the selected dataset has sub-daily (hourly) cadence
-            is_hourly = selected_satellite.get('isHourly', False)
-
-            # Function to extract data for each image
-            def extract_values(image):
-                """Extract values at each point/region for an image.
-
-                Uses per-feature reduceRegion instead of reduceRegions.
-
-                Why: ECMWF/ERA5_LAND/HOURLY assets switched longitude origin from
-                -180.05 to -360.05 during 2024-01-11 (stable from 2024-01-12).
-                With the -360.05 grid, Image.reduceRegions / sampleRegions on
-                point geometries can silently return nulls, while
-                Image.reduceRegion still samples correctly. Mapping reduceRegion
-                over features is the standard per-feature equivalent and works
-                for all datasets/geometries we use (not an ERA5-only branch).
-                """
-                date = ee.Date(image.get('system:time_start'))
-                scale = selected_satellite.get('pixelSize', 1000)
-
-                def reduce_feature(feature):
-                    # Keep scale fixed (no bestEffort): bestEffort can silently
-                    # coarsen large polygons and change zonal statistics.
-                    stats = image.reduceRegion(
-                        reducer=reducer,
-                        geometry=feature.geometry(),
-                        scale=scale,
-                        maxPixels=1e13,
-                    )
-
-                    props = {
-                        'date': date.format('YYYY-MM-dd'),
-                        'year': date.get('year'),
-                        'month': date.get('month'),
-                        'day': date.get('day'),
-                        'doy': date.getRelative('day', 'year').add(1),
-                        'system_time': image.get('system:time_start')
-                    }
-                    if is_hourly:
-                        # Store only the time part (HH:mm) so sub-daily slots
-                        # (e.g. 00:00 vs 00:30 for IMERG 30-min) are distinguishable
-                        # without duplicating the date column.
-                        props['time'] = date.format('HH:mm')
-
-                    # reduceRegion keys outputs by band name for simple reducers
-                    # (mean/sum/min/max/median/first), for both single- and
-                    # multi-band images.
-                    for band in selected_bands:
-                        props[band] = stats.get(band)
-
-                    return feature.set(props)
-
-                return features.map(reduce_feature)
-            
-            # Map over collection to extract values
-            extracted = collection.map(extract_values).flatten()
-
-            # Build a logical column order for the output CSV -------------
-            _time_cols = ['date']
-            if is_hourly:
-                _time_cols.append('time')
-            _time_cols += ['year', 'month', 'day', 'doy']
-
-            # Column order follows the active ROI source only, so stale data
-            # from inactive tabs cannot change the output CSV schema.
-            if geometry_source == 'Points':
-                _spatial_cols = ['point_id', 'latitude', 'longitude']
-            elif geometry_source == 'GADM':
-                _gadm_sel = st.session_state.get('gadm_selection') or {}
-                if 'gdf' in _gadm_sel:
-                    _gadm_gdf = _gadm_sel['gdf']
-                    _gadm_name_gid = [c for c in _gadm_gdf.columns
-                                       if c.startswith(('GID_', 'NAME_'))]
-                    _spatial_cols = ['feature_id', 'country', 'admin_level', 'source'] + _gadm_name_gid
-                else:
-                    _spatial_cols = ['source']
-            else:  # Shapefile
-                _imported = st.session_state.get('imported_geodata')
-                if _imported and _imported.get('type') == 'points':
-                    _spatial_cols = ['point_id', 'latitude', 'longitude']
-                elif _imported and _imported.get('type') == 'shapes':
-                    _spatial_cols = ['feature_id', 'source']
-                else:
-                    _spatial_cols = ['source']
-
-            ordered_columns = (
-                ['system:index'] + _time_cols + _spatial_cols
-                + selected_bands + ['system_time']
-            )
-            # ---------------------------------------------------------------
-
-            # Export task name (use custom filename if provided)
             task_name = st.session_state.get('custom_filename', f"{selected_satellite['id']}_{date_config['start_year']}_{date_config['end_year']}_timeseries")
-            
+
             if "Drive" in export_method:
                 drive_folder = st.session_state.get('drive_folder', 'GEE_Exports')
-                
-                # Export as CSV to Drive
-                task = ee.batch.Export.table.toDrive(
-                    collection=extracted,
-                    description=task_name,
-                    folder=drive_folder,
-                    fileNamePrefix=task_name,
-                    fileFormat='CSV',
-                    selectors=ordered_columns
-                )
-                task.start()
-
-                # start() already sets id/name: no extra status() round trip
-                task_id = task.id
+                task = ExtractionService.export_to_drive(table, task_name, drive_folder, columns)
                 get_task_watcher().watch(task.name, task_name)
 
-                st.success(f"✅ Task submitted successfully!")
-                st.info(f"**Task ID:** `{task_id}`")
+                st.success("✅ Task submitted successfully!")
+                st.info(f"**Task ID:** `{task.id}`")
                 st.info(f"**Output:** CSV file in Google Drive folder `{drive_folder}`")
-                st.markdown(f"📊 [View in GEE Console](https://code.earthengine.google.com/tasks)")
-                
+                st.markdown("📊 [View in GEE Console](https://code.earthengine.google.com/tasks)")
+
                 # Save to history — same shape as presets (snapshot covers only
                 # the active ROI source, incl. tolerance / feature ID column);
                 # run-time values override so the entry matches what was submitted.
-                history_entry = {
+                HistoryManager().add_entry({
                     **snapshot_config_from_session(),
                     'satellite': selected_satellite['id'],
                     'bands': selected_bands,
                     'reducers': {b: r for b, r in band_selections.items() if b in selected_bands},
                     'dates': date_config,
                     'export_method': 'Drive',
-                    'task_id': task_id,
+                    'task_id': task.id,
                     'custom_filename': task_name,
-                }
-                HistoryManager().add_entry(history_entry)
-                
+                })
+
             else:
-                # Local download - get as CSV directly
-                # Note: This may fail for very large datasets
                 st.info("Fetching data... This may take a moment for large datasets.")
                 st.session_state.pop('local_result', None)
-                
                 try:
-                    # Get the data directly (limited to ~5000 features)
-                    data = extracted.getInfo()
-                    
-                    if data and 'features' in data:
-                        # Convert to pandas dataframe
-                        import pandas as pd
-                        
-                        rows = []
-                        for feature in data['features']:
-                            props = feature.get('properties', {})
-                            rows.append(props)
-                        
-                        df = pd.DataFrame(rows)
-
-                        # Reorder columns into a logical order;
-                        # preserve any unexpected extra columns at the end.
-                        _extra = [c for c in df.columns
-                                  if c not in ordered_columns]
-                        _final_cols = [c for c in ordered_columns + _extra
-                                       if c in df.columns]
-                        df = df[_final_cols]
-
-                        # Kept in session state so plot widgets can rerun
-                        # without losing the result (rendered by
-                        # render_local_result, outside the button branch).
-                        st.session_state['local_result'] = {
-                            'df': df,
-                            'name': task_name,
-                            'bands': selected_bands,
-                            'units': {b['name']: b.get('units', '')
-                                      for b in selected_satellite.get('bands', [])},
-                            # Fresh plot-widget keys per result, so each run
-                            # starts with all locations selected.
-                            'run': datetime.now().timestamp(),
-                        }
-                        st.success("✅ Data extracted successfully!")
-                    else:
-                        st.warning("No data returned. Try adjusting filters or using Drive export for large datasets.")
-                        
+                    df = ExtractionService.fetch_table(table, columns)
                 except Exception as fetch_error:
                     st.error(f"Local fetch failed (dataset may be too large): {fetch_error}")
                     st.info("💡 Tip: Use 'Save to Google Drive' for larger datasets")
-        
+                    return
+                if df is None:
+                    st.warning("No data returned. Try adjusting filters or using Drive export for large datasets.")
+                    return
+                # Kept in session state so plot widgets can rerun without
+                # losing the result (rendered by render_local_result,
+                # outside the button branch).
+                st.session_state['local_result'] = {
+                    'df': df,
+                    'name': task_name,
+                    'bands': selected_bands,
+                    'units': {b['name']: b.get('units', '')
+                              for b in selected_satellite.get('bands', [])},
+                    # Fresh plot-widget keys per result, so each run
+                    # starts with all locations selected.
+                    'run': datetime.now().timestamp(),
+                }
+                st.success("✅ Data extracted successfully!")
+
         except Exception as e:
             st.error(f"❌ Extraction failed: {str(e)}")
             import traceback
             st.code(traceback.format_exc())
+
+
+def _spatial_columns(geometry_source):
+    """Location columns of the CSV. They follow the active ROI source only,
+    so stale data from inactive tabs cannot change the output schema."""
+    if geometry_source == 'Points':
+        return ['point_id', 'latitude', 'longitude']
+    if geometry_source == 'GADM':
+        sel = st.session_state.get('gadm_selection') or {}
+        if 'gdf' not in sel:
+            return ['source']
+        name_gid = [c for c in sel['gdf'].columns if c.startswith(('GID_', 'NAME_'))]
+        return ['feature_id', 'country', 'admin_level', 'source'] + name_gid
+    imported = st.session_state.get('imported_geodata') or {}
+    if imported.get('type') == 'points':
+        return ['point_id', 'latitude', 'longitude']
+    if imported.get('type') == 'shapes':
+        return ['feature_id', 'source']
+    return ['source']
 
 
 def build_geometry_and_features():
@@ -1742,7 +1586,7 @@ def build_geometry_and_features():
         points = st.session_state.get('selected_points', [])
         if not points:
             return None, None
-        return GeeService.points_collection(
+        return ExtractionService.points_collection(
             [(i + 1, p['lat'], p['lon']) for i, p in enumerate(points)])
 
     if source == 'Shapefile':
@@ -1759,8 +1603,8 @@ def build_geometry_and_features():
         id_col = st.session_state.get('feature_id_column', '(auto index)')
         id_col = id_col if id_col in gdf.columns else None
         if imported['type'] == 'points':
-            return GeeService.points_collection(GeometryService.point_rows(gdf, id_col))
-        return GeeService.shapes_collection(GeometryService.shape_rows(gdf, id_col))
+            return ExtractionService.points_collection(GeometryService.point_rows(gdf, id_col))
+        return ExtractionService.shapes_collection(GeometryService.shape_rows(gdf, id_col))
 
     # GADM tab: the regions loaded in the GADM section (with their GeoDataFrame)
     sel = st.session_state.get('gadm_selection')
@@ -1768,6 +1612,6 @@ def build_geometry_and_features():
         return None, None
     # Same tolerance as the map preview slider (avoids GEE payload limits)
     tol = st.session_state.get('simplify_tol_gadm', SIMPLIFY_DEFAULT_GADM)
-    return GeeService.shapes_collection(GeometryService.gadm_rows(
+    return ExtractionService.shapes_collection(GeometryService.gadm_rows(
         sel['gdf'], tol, sel.get('name', ''), sel.get('admin_level', 0)))
 
