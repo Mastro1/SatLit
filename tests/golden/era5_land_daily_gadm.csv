@@ -1,0 +1,10 @@
+date,year,month,day,doy,feature_id,country,admin_level,source,GID_1,GID_0,NAME_0,NAME_1,total_precipitation_sum,system_time
+2021-07-13,2021,7,13,194,1,Luxembourg,1,gadm,LUX.1_1,LUX,Luxembourg,Diekirch,0.0292295626370544,1626134400000
+2021-07-13,2021,7,13,194,2,Luxembourg,1,gadm,LUX.2_1,LUX,Luxembourg,Grevenmacher,0.024141403606846,1626134400000
+2021-07-13,2021,7,13,194,3,Luxembourg,1,gadm,LUX.3_1,LUX,Luxembourg,Luxembourg,0.022540335936565,1626134400000
+2021-07-14,2021,7,14,195,1,Luxembourg,1,gadm,LUX.1_1,LUX,Luxembourg,Diekirch,0.0707004474711021,1626220800000
+2021-07-14,2021,7,14,195,2,Luxembourg,1,gadm,LUX.2_1,LUX,Luxembourg,Grevenmacher,0.0703200686013365,1626220800000
+2021-07-14,2021,7,14,195,3,Luxembourg,1,gadm,LUX.3_1,LUX,Luxembourg,Luxembourg,0.0740991908849891,1626220800000
+2021-07-15,2021,7,15,196,1,Luxembourg,1,gadm,LUX.1_1,LUX,Luxembourg,Diekirch,0.004179434441209,1626307200000
+2021-07-15,2021,7,15,196,2,Luxembourg,1,gadm,LUX.2_1,LUX,Luxembourg,Grevenmacher,0.0041332493579499,1626307200000
+2021-07-15,2021,7,15,196,3,Luxembourg,1,gadm,LUX.3_1,LUX,Luxembourg,Luxembourg,0.0039188258141911,1626307200000
