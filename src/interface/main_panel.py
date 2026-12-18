@@ -1559,21 +1559,16 @@ def run_extraction(settings_service: SettingsService, export_method: str):
 
 def _spatial_columns(geometry_source):
     """Location columns of the CSV. They follow the active ROI source only,
-    so stale data from inactive tabs cannot change the output schema."""
-    if geometry_source == 'Points':
-        return ['point_id', 'latitude', 'longitude']
+    so stale data from inactive tabs cannot change the output schema.
+    Called after build_geometry_and_features succeeded, so the GADM
+    GeoDataFrame / imported file metadata are there."""
     if geometry_source == 'GADM':
-        sel = st.session_state.get('gadm_selection') or {}
-        if 'gdf' not in sel:
-            return ['source']
-        name_gid = [c for c in sel['gdf'].columns if c.startswith(('GID_', 'NAME_'))]
+        gdf = st.session_state['gadm_selection']['gdf']
+        name_gid = [c for c in gdf.columns if c.startswith(('GID_', 'NAME_'))]
         return ['feature_id', 'country', 'admin_level', 'source'] + name_gid
-    imported = st.session_state.get('imported_geodata') or {}
-    if imported.get('type') == 'points':
+    if geometry_source == 'Points' or st.session_state['imported_geodata']['type'] == 'points':
         return ['point_id', 'latitude', 'longitude']
-    if imported.get('type') == 'shapes':
-        return ['feature_id', 'source']
-    return ['source']
+    return ['feature_id', 'source']
 
 
 def build_geometry_and_features():

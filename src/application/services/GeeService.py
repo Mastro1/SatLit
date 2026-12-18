@@ -41,12 +41,6 @@ def reset():
     _connected_project = None
 
 
-def sign_in():
-    """Sign in only if there are no valid credentials yet."""
-    import ee
-    ee.Authenticate()
-
-
 def switch_account():
     """Force a new Google sign-in in the browser. The old credentials stay
     until it succeeds, so a cancelled sign-in keeps the current account."""

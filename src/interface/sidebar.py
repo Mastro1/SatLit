@@ -80,19 +80,15 @@ def render_auth_status(settings_service):
     
     # Connect in the background so the page renders meanwhile. A failed attempt
     # stays in session_state (no auto-retry); Reconnect / a project change clears it.
-    if not st.session_state.gee_initialized and GeeService.is_connected(project_id):
-        st.session_state.gee_initialized = True
-        st.session_state.gee_error = None
-    if not st.session_state.gee_initialized:
+    if not st.session_state.gee_initialized and not GeeService.is_connected(project_id):
         fut = background.start_once('gee_future', GeeService.connect, project_id)
         if not fut.done():
             st.info(f"🟡 Connecting to GEE: `{project_id}`…")
             return
-        if fut.exception() is None:
-            st.session_state.gee_initialized = True
-            st.session_state.gee_error = None
-        else:
-            st.session_state.gee_error = str(fut.exception())
+        st.session_state.gee_error = fut.exception() and str(fut.exception())
+    if GeeService.is_connected(project_id):
+        st.session_state.gee_initialized = True
+        st.session_state.gee_error = None
 
     # Display status
     if st.session_state.gee_initialized:
@@ -105,8 +101,7 @@ def render_auth_status(settings_service):
         if st.button("🔄 Reconnect", use_container_width=True):
             st.session_state.pop('gee_future', None)
             try:
-                GeeService.sign_in()
-                GeeService.connect(project_id)
+                GeeService.connect(project_id)  # opens Google sign-in if needed
                 st.session_state.gee_initialized = True
                 st.session_state.gee_error = None
                 st.rerun()
