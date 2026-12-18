@@ -2,7 +2,7 @@
   "satellites": [
     {
       "id": "CHIRPS_DAILY",
-      "name": "CHIRPS Daily",
+      "name": "CHIRPS v2 Daily",
       "ee_collection_name": "UCSB-CHG/CHIRPS/DAILY",
       "description": "Climate Hazards Center InfraRed Precipitation with Station data (CHIRPS) is a 30+ year quasi-global rainfall dataset.",
       "website": "https://developers.google.com/earth-engine/datasets/catalog/UCSB-CHG_CHIRPS_DAILY",
@@ -3135,6 +3135,46 @@
           "min": 0,
           "max": 4477,
           "description": "Liquid water cloud optical thickness: multi-day absolute log uncertainty estimate derived from the daily absolute log uncertainty estimate. Scale 0.001."
+        }
+      ]
+    },
+    {
+      "id": "CHIRPS_V3_DAILY_SAT",
+      "name": "CHIRPS v3 Daily (IMERG-based, Near-Real-Time)",
+      "ee_collection_name": "UCSB-CHC/CHIRPS/V3/DAILY_SAT",
+      "description": "CHIRPS version 3 is a quasi-global (60°N–60°S) 0.05° rainfall dataset to near-present, blending satellite thermal-infrared estimates with station observations. This near-real-time variant disaggregates pentadal CHIRPS v3 totals into daily values using NASA IMERG Late V07 daily precipitation; daily data in Earth Engine start in 1998 with the IMERG record.",
+      "website": "https://developers.google.com/earth-engine/datasets/catalog/UCSB-CHC_CHIRPS_V3_DAILY_SAT",
+      "startDate": "1998-01-01",
+      "pixelSize": 5566,
+      "crs": "EPSG:4326",
+      "transform": [0.05000000074505806, 0, -180, 0, -0.05000000074505806, 60],
+      "bands": [
+        {
+          "name": "precipitation",
+          "units": "mm/d",
+          "min": 0,
+          "max": 1444.34,
+          "description": "Daily precipitation (pentadal CHIRPS v3 totals disaggregated with IMERG Late V07)."
+        }
+      ]
+    },
+    {
+      "id": "CHIRPS_V3_DAILY_RNL",
+      "name": "CHIRPS v3 Daily (ERA5-based, Reanalysis)",
+      "ee_collection_name": "UCSB-CHC/CHIRPS/V3/DAILY_RNL",
+      "description": "CHIRPS version 3 is a quasi-global (60°N–60°S) 0.05° rainfall dataset from 1981 to near-present, blending satellite thermal-infrared estimates with station observations. This reanalysis variant disaggregates pentadal CHIRPS v3 totals into daily values using ECMWF ERA5 daily precipitation.",
+      "website": "https://developers.google.com/earth-engine/datasets/catalog/UCSB-CHC_CHIRPS_V3_DAILY_RNL",
+      "startDate": "1981-01-01",
+      "pixelSize": 5566,
+      "crs": "EPSG:4326",
+      "transform": [0.05000000074505806, 0, -180, 0, -0.05000000074505806, 60],
+      "bands": [
+        {
+          "name": "precipitation",
+          "units": "mm/d",
+          "min": 0,
+          "max": 1444.34,
+          "description": "Daily precipitation (pentadal CHIRPS v3 totals disaggregated with ERA5 reanalysis)."
         }
       ]
     }

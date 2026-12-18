@@ -156,3 +156,11 @@ cython_debug/
 
 # App settings
 config/settings.toml
+
+# Astro documentation website
+docs/node_modules/
+docs/dist/
+docs/.astro/
+
+# Local Claude Code config (not for the public repo)
+.claude/
