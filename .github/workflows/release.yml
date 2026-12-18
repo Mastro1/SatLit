@@ -1,0 +1,51 @@
+# Runs when a version tag (vX.Y.Z) reaches GitHub, whether it was pushed
+# from the command line or created by publishing a release on github.com.
+#
+# 1. Fails if the tag does not match the VERSION file at that commit.
+# 2. Creates the GitHub Release (with auto-generated notes) if none exists
+#    yet; a release published by hand on github.com is left untouched.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Check tag matches VERSION
+        run: |
+          file_version="$(tr -d '[:space:]' < VERSION)"
+          if [ "${GITHUB_REF_NAME}" != "v${file_version}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match VERSION (${file_version}). Bump VERSION, commit, then tag that commit."
+            exit 1
+          fi
+          echo "Tag ${GITHUB_REF_NAME} matches VERSION ${file_version}"
+
+      - name: Run version tests
+        run: |
+          pip install -r requirements-dev.txt
+          python -m pytest tests/test_version.py -q
+
+      - name: Create GitHub Release if missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" > /dev/null 2>&1; then
+            echo "Release ${GITHUB_REF_NAME} already exists; leaving it as is."
+          else
+            gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --generate-notes --verify-tag
+          fi
