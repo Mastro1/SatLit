@@ -14,6 +14,7 @@ import threading
 from datetime import datetime, date, timedelta
 
 from src.infrastructure.configuration.SettingsService import SettingsService
+from src.application.services import GeeService
 from src.application.services.GeometryService import GeometryService
 from src.infrastructure.persistence.HistoryManager import HistoryManager
 from src.infrastructure.notifications.TaskWatcher import TaskWatcher
@@ -75,7 +76,7 @@ def get_task_watcher() -> TaskWatcher:
     """One watcher per server process: survives reruns, shared by all tabs.
     Re-watches recent history tasks so a restart still reports running ones."""
     settings = SettingsService()
-    watcher = TaskWatcher()
+    watcher = TaskWatcher(fetch=GeeService.get_operation)
     watcher.configure(
         settings.get_setting("notifications", "enabled", True),
         settings.get_setting("notifications", "poll_interval_seconds", 60),
@@ -1491,9 +1492,9 @@ def run_extraction(settings_service: SettingsService, export_method: str):
             # Initialize GEE if needed
             project_id = settings_service.get_setting("gee", "project_id")
             try:
-                ee.Initialize(project=project_id)
-            except:
-                st.error("Failed to initialize GEE. Please check authentication.")
+                GeeService.ensure_connected(project_id)
+            except Exception as e:
+                st.error(f"Failed to connect to GEE. Please check authentication. ({e})")
                 return
             
             # Build geometry and feature collection

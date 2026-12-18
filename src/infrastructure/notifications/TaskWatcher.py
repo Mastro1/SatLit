@@ -72,14 +72,9 @@ def format_duration(start_iso, end_iso) -> str:
     return " ".join(parts)
 
 
-def _get_operation(name):
-    import ee  # lazy: keeps ee off the page-load import path
-    return ee.data.getOperation(name)
-
-
 class TaskWatcher:
-    def __init__(self, fetch=None, notify=desktop_notify):
-        self._fetch = fetch or _get_operation
+    def __init__(self, fetch, notify=desktop_notify):
+        self._fetch = fetch
         self._notify = notify
         self._pending = {}  # operation name -> {"desc", "announce", "fails"}
         self._lock = threading.Lock()
