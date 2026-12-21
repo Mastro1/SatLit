@@ -26,6 +26,7 @@ from src.interface.main_panel import get_task_watcher, snapshot_config_from_sess
 PROJECT_ROOT = Path(__file__).parent.parent.parent
 USER_PREFS_FILE = PROJECT_ROOT / ".cache" / "user_preferences.json"
 GEE_TASKS_URL = "https://code.earthengine.google.com/tasks"
+FEEDBACK_URL = "https://github.com/Mastro1/SatLit/issues/new/choose"
 
 CACHE_AGE_PRESETS = {
     "1 month": timedelta(days=30),
@@ -60,6 +61,10 @@ def render(settings_service):
 
         # 4. History
         render_history_loader()
+
+        st.divider()
+        st.markdown(f"[Feedback / report a bug]({FEEDBACK_URL})")
+        st.caption("Developed with ❤️ for the Remote Sensing Community by [Mastro1](https://github.com/Mastro1)")
 
 
 def _reset_gee_connection():
