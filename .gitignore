@@ -164,3 +164,6 @@ docs/.astro/
 
 # Local Claude Code config (not for the public repo)
 .claude/
+
+# Local reference rasters for the GEE golden tests (large, not committed)
+tests/*.tif

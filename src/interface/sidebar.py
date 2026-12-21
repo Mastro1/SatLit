@@ -8,10 +8,10 @@ import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import ee
 import streamlit as st
 
-from src.domain.extractors.BaseExtractor import BaseExtractor
+from src.application.services import GeeService
+from src.interface import background
 from src.infrastructure.persistence.HistoryManager import HistoryManager
 from src.infrastructure.persistence.PresetManager import PresetManager
 from src.infrastructure.persistence.PresetSerializer import (
@@ -26,6 +26,7 @@ from src.interface.main_panel import get_task_watcher, snapshot_config_from_sess
 PROJECT_ROOT = Path(__file__).parent.parent.parent
 USER_PREFS_FILE = PROJECT_ROOT / ".cache" / "user_preferences.json"
 GEE_TASKS_URL = "https://code.earthengine.google.com/tasks"
+FEEDBACK_URL = "https://github.com/Mastro1/SatLit/issues/new/choose"
 
 CACHE_AGE_PRESETS = {
     "1 month": timedelta(days=30),
@@ -61,6 +62,17 @@ def render(settings_service):
         # 4. History
         render_history_loader()
 
+        st.divider()
+        st.markdown(f"[Feedback / report a bug]({FEEDBACK_URL})")
+        st.caption("Developed with ❤️ for the Remote Sensing Community by [Mastro1](https://github.com/Mastro1)")
+
+
+def _reset_gee_connection():
+    """Next run connects again from scratch (new project or new credentials)."""
+    GeeService.reset()
+    st.session_state.gee_initialized = False
+    st.session_state.pop('gee_future', None)
+
 
 def render_auth_status(settings_service):
     """Checks and displays GEE Auth status with proper initialization."""
@@ -71,26 +83,18 @@ def render_auth_status(settings_service):
         st.session_state.gee_initialized = False
         st.session_state.gee_error = None
     
-    # Try to initialize if not already done
-    if not st.session_state.gee_initialized:
-        try:
-            ee.Initialize(project=project_id)
-            st.session_state.gee_initialized = True
-            st.session_state.gee_error = None
-        except ee.EEException as e:
-            # Try to authenticate first
-            try:
-                ee.Authenticate()
-                ee.Initialize(project=project_id)
-                st.session_state.gee_initialized = True
-                st.session_state.gee_error = None
-            except Exception as auth_err:
-                st.session_state.gee_initialized = False
-                st.session_state.gee_error = str(auth_err)
-        except Exception as e:
-            st.session_state.gee_initialized = False
-            st.session_state.gee_error = str(e)
-    
+    # Connect in the background so the page renders meanwhile. A failed attempt
+    # stays in session_state (no auto-retry); Reconnect / a project change clears it.
+    if not st.session_state.gee_initialized and not GeeService.is_connected(project_id):
+        fut = background.start_once('gee_future', GeeService.connect, project_id)
+        if not fut.done():
+            st.info(f"🟡 Connecting to GEE: `{project_id}`…")
+            return
+        st.session_state.gee_error = fut.exception() and str(fut.exception())
+    if GeeService.is_connected(project_id):
+        st.session_state.gee_initialized = True
+        st.session_state.gee_error = None
+
     # Display status
     if st.session_state.gee_initialized:
         st.success(f"🟢 GEE Connected: `{project_id}`")
@@ -100,9 +104,9 @@ def render_auth_status(settings_service):
             st.caption(f"Error: {st.session_state.gee_error[:50]}...")
         
         if st.button("🔄 Reconnect", use_container_width=True):
+            st.session_state.pop('gee_future', None)
             try:
-                ee.Authenticate()
-                ee.Initialize(project=project_id)
+                GeeService.connect(project_id)  # opens Google sign-in if needed
                 st.session_state.gee_initialized = True
                 st.session_state.gee_error = None
                 st.rerun()
@@ -137,7 +141,19 @@ def settings_dialog(settings_service):
         value=current_drive_folder,
         help="Folder name in your Google Drive for exports"
     )
-    
+
+    if st.button("🔑 Switch Google account", use_container_width=True,
+                 help="Sign in to Earth Engine again, e.g. with a different Google account. "
+                      "Opens a Google sign-in page in your browser."):
+        with st.spinner("Waiting for Google sign-in in your browser…"):
+            try:
+                GeeService.switch_account()
+            except Exception as e:
+                st.error(f"Sign-in failed: {e}")
+            else:
+                _reset_gee_connection()
+                st.rerun()
+
     st.markdown("### Local Paths")
 
     # Local download folder
@@ -194,7 +210,7 @@ def settings_dialog(settings_service):
 
             # Force re-initialization if project changed
             if new_project != current_project:
-                st.session_state.gee_initialized = False
+                _reset_gee_connection()
 
             st.success("✅ Settings saved!")
             st.rerun()
@@ -313,7 +329,7 @@ def render_task_monitor():
 
     if st.button("🔄 Refresh Tasks", use_container_width=True):
         try:
-            tasks = BaseExtractor.monitor_tasks(limit=5)
+            tasks = GeeService.recent_tasks(limit=5)
             if tasks:
                 for task in tasks:
                     state = task.get('state', 'UNKNOWN')

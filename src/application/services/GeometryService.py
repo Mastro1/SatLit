@@ -1,15 +1,10 @@
-import ee
-import geopandas as gpd
-import json
-import os
-from pathlib import Path
-import pygadm
-from shapely import force_2d
+# geopandas is imported inside the methods: this module loads on every page
+# view, geopandas only matters once a file is processed. No Earth Engine here:
+# GeeService turns the plain lists below into ee objects.
+from __future__ import annotations
+
 
 class GeometryService:
-    def __init__(self):
-        pass
-
     def parse_file(self, file_path: str) -> dict:
         """
         Quick-scan a geometry file and return lightweight metadata (no GeoDataFrame).
@@ -17,6 +12,7 @@ class GeometryService:
         Returns:
             dict: {'type': 'points'|'shapes', 'n_features': int, 'geom_types': list[str]}
         """
+        import geopandas as gpd
         try:
             gdf = gpd.read_file(file_path)
             
@@ -51,6 +47,8 @@ class GeometryService:
             simplify_tolerance: If > 0, simplify shape geometries (degrees). 
                                 Use ~0.01 for GEE export to avoid payload limits.
         """
+        import geopandas as gpd
+        from shapely import force_2d
         gdf = gpd.read_file(file_path)
         
         if gdf.empty:
@@ -77,101 +75,55 @@ class GeometryService:
         gdf['geometry'] = gdf.geometry.simplify(tolerance=tolerance)
         return gdf
 
-    def parse_geometry(self, data, geometry_type: str) -> ee.Geometry:
-        """
-        Parses input data into an ee.Geometry object.
-        
-        Args:
-            data: The input data (e.g., coordinate string, file path, or GADM selection).
-            geometry_type: One of 'point', 'shapefile', 'gadm'.
-            
-        Returns:
-            ee.Geometry: The parsed Earth Engine geometry.
-        """
-        if geometry_type == 'point':
-            return self._parse_point(data)
-        elif geometry_type == 'shapefile':
-            return self._parse_shapefile(data)
-        elif geometry_type == 'gadm':
-            return self._parse_gadm(data)
-        else:
-            raise ValueError(f"Unknown geometry type: {geometry_type}")
+    # The three functions below turn a GeoDataFrame into plain Python lists that
+    # GeeService turns into Earth Engine objects.
 
-    def _parse_point(self, data: dict) -> ee.Geometry:
-        """Parses lat/lon dictionary."""
-        try:
-            lat = float(data.get('lat'))
-            lon = float(data.get('lon'))
-            return ee.Geometry.Point([lon, lat])
-        except (ValueError, TypeError):
-            raise ValueError("Invalid coordinates provided.")
+    @staticmethod
+    def point_rows(gdf: gpd.GeoDataFrame, id_col: str | None = None) -> list:
+        """[(point_id, lat, lon)] for every point; MultiPoints are split.
+        Without id_col the ids are 1, 2, 3... over all points."""
+        rows = []
+        for _, row in gdf.iterrows():
+            geom = row.geometry
+            for pt in (geom.geoms if geom.geom_type == 'MultiPoint' else [geom]):
+                rows.append((_plain(row[id_col]) if id_col else len(rows) + 1, pt.y, pt.x))
+        return rows
 
-    def _parse_shapefile(self, file_path: str) -> ee.Geometry:
-        """
-        Parses a shapefile or GeoJSON using geopandas and converts to ee.Geometry.
-        """
-        try:
-            gdf = gpd.read_file(file_path)
-            
-            # Reproject to WGS84 if needed
-            if gdf.crs != "EPSG:4326":
-                gdf = gdf.to_crs("EPSG:4326")
-            
-            # Convert to GeoJSON
-            geojson_str = gdf.to_json()
-            geojson_dict = json.loads(geojson_str)
-            
-            # Extract features or geometry
-            # For simplicity, we create a specialized collection or geometry wrapper
-            # ee.Geometry(geojson_geometry)
-            
-            # Initial handling: define a MultiPolygon or FeatureCollection depending on use case.
-            # Best practice: Uploading complex geometries often requires managing feature collections.
-            # For extraction, usually we want the geometry of the ROI.
-            
-            # Combining all geometries in the file into one MultiPolygon/Polygon
-            combined_geom = gdf.geometry.unary_union
-            
-            # Convert shapely geometry to GeoJSON dict
-            if combined_geom.geom_type == 'Polygon':
-                coords = [list(x) for x in combined_geom.exterior.coords]
-                return ee.Geometry.Polygon(coords)
-            elif combined_geom.geom_type == 'MultiPolygon':
-               # Handle multipolygon conversion manually or via geojson interface
-               # ee.Geometry.MultiPolygon takes a list of lists of lists of coordinates
-               pass
+    @staticmethod
+    def shape_rows(gdf: gpd.GeoDataFrame, id_col: str | None = None) -> list:
+        """[(geojson_geometry, properties)], one per row of an imported file."""
+        return [(geom.__geo_interface__, {'feature_id': fid, 'source': 'shapefile'})
+                for geom, fid in zip(gdf.geometry, GeometryService.feature_ids(gdf, id_col))]
 
-            # Fallback: simple feature collection from geojson
-            fc = ee.FeatureCollection(geojson_dict)
-            return fc.geometry()
+    @staticmethod
+    def feature_ids(gdf: gpd.GeoDataFrame, id_col: str | None = None) -> list:
+        """One JSON-safe id per row: the id_col values (empty cells -> None),
+        or 1, 2, 3... without id_col. Shared by the export and the map preview."""
+        return [_plain(v) for v in gdf[id_col]] if id_col else list(range(1, len(gdf) + 1))
 
-        except Exception as e:
-            raise ValueError(f"Error processing shapefile: {e}")
+    @staticmethod
+    def gadm_rows(gdf: gpd.GeoDataFrame, tolerance: float, name: str, admin_level: int) -> list:
+        """[(geojson_geometry, properties)] for GADM regions, keeping only the
+        GID_* and NAME_* columns. Rows are read with iloc one at a time: pygadm's
+        frames break on __geo_interface__ / subsetting (pandas compatibility bug)."""
+        geoms = gdf.geometry.simplify(tolerance=tolerance) if tolerance > 0 else gdf.geometry
+        rows = []
+        for i in range(len(gdf)):
+            props = {k: _plain(v) for k, v in gdf.iloc[i].drop('geometry').to_dict().items()
+                     if k.startswith(('GID_', 'NAME_'))}
+            props.update({'source': 'gadm', 'feature_id': i + 1,
+                          'country': name, 'admin_level': admin_level})
+            rows.append((geoms.iloc[i].__geo_interface__, props))
+        return rows
 
-    def _parse_gadm(self, data: dict) -> ee.Geometry:
-        """
-        Retrieves geometry using pygadm.
-        data expected keys: 'country', 'admin_level', 'region'
-        """
-        try:
-            # Example usage of pygadm (pseudocode as specific API might vary)
-            # pygadm.get_items(name=country, content_level=1)
-            # This requires knowing the exact library usage. 
-            # Assuming data contains 'name' e.g., 'Italy', and 'admin_level' e.g., 1
-            
-            name = data.get('name')
-            admin_level = data.get('admin_level', 0)
-            
-            gdf = pygadm.get_items(name=name, content_level=admin_level)
-            
-            if gdf.empty:
-                raise ValueError(f"No GADM data found for {name} at level {admin_level}")
-                
-            # Convert to ee.Geometry similar to shapefile
-            geojson_str = gdf.to_json()
-            geojson_dict = json.loads(geojson_str)
-            fc = ee.FeatureCollection(geojson_dict)
-            return fc.geometry()
-            
-        except Exception as e:
-            raise ValueError(f"Error retrieving GADM data: {e}")
+
+def _plain(value):
+    """numpy/pandas scalar -> plain Python value (JSON-safe for Earth Engine).
+    Empty cells (NaN, NaT) -> None: Earth Engine rejects NaN in a request."""
+    if value is None or value != value:  # only NaN / NaT differ from themselves
+        return None
+    if isinstance(value, (int, float, str, bool)):
+        return value
+    if hasattr(value, 'item'):
+        return value.item()
+    return str(value)
