@@ -603,7 +603,8 @@ def gdf_to_geojson(gdf):
     """
     import geopandas as gpd
     gdf_vanilla = gpd.GeoDataFrame(gdf, geometry='geometry')
-    return json.loads(gdf_vanilla.to_json())
+    # default=str: date columns (Timestamp) would otherwise fail the whole preview
+    return json.loads(gdf_vanilla.to_json(default=str))
 
 
 def extract_gadm_display_columns(geojson_data, max_level=3):

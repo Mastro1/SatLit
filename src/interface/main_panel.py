@@ -1008,18 +1008,20 @@ def render_shapefile_input():
                     center = [(bounds[1] + bounds[3]) / 2, (bounds[0] + bounds[2]) / 2]
                     m = create_base_map(center=center, zoom=5)
 
+                    # Popups show the same ids the export writes (Feature ID Column)
+                    id_col = selected_id_col if selected_id_col in gdf.columns else None
                     if geo_type == 'points':
-                        # Flatten MultiPoint geometries into individual points
-                        flat_points = []
-                        for _, row in gdf.iterrows():
-                            pt = row.geometry
-                            if pt.geom_type == 'MultiPoint':
-                                flat_points.extend(pt.geoms)
-                            else:
-                                flat_points.append(pt)
-                        add_markers(m, flat_points, color='blue')
+                        rows = GeometryService.point_rows(gdf, id_col)  # MultiPoints split
+                        add_markers(m, [{'id': pid, 'lat': lat, 'lon': lon} for pid, lat, lon in rows],
+                                    color='blue',
+                                    label_format=lambda i, p: f"ID: {p['id']} ({p['lat']:.4f}, {p['lon']:.4f})")
                     else:
-                        add_geojson_overlay(m, geojson_data)
+                        for feat, fid in zip(geojson_data['features'],
+                                             GeometryService.feature_ids(gdf, id_col)):
+                            feat['properties']['_satlit_id'] = '' if fid is None else fid
+                        add_geojson_overlay(m, geojson_data,
+                                            tooltip_fields=['_satlit_id'], tooltip_aliases=['ID:'],
+                                            popup_fields=['_satlit_id'], popup_aliases=['ID:'])
 
                     if show_grid_import:
                         _maybe_add_pixel_grid(m, gdf)

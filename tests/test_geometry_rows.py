@@ -20,3 +20,15 @@ def test_shape_rows_ids_from_column_or_index():
     assert rows[0][0]["type"] == "Polygon"
     assert [p["feature_id"] for _, p in GeometryService.shape_rows(gdf, "code")] == [7, 9]
     assert type(GeometryService.shape_rows(gdf, "code")[0][1]["feature_id"]) is int
+
+
+def test_empty_and_date_ids_are_json_safe():
+    # Earth Engine rejects NaN in a request: empty cells must become None.
+    import pandas as pd
+    boxes = [box(0, 0, 1, 1), box(1, 1, 2, 2)]
+    gdf = gpd.GeoDataFrame({"code": [7, None], "when": pd.to_datetime(["2024-01-05", None])},
+                           geometry=boxes)
+    assert GeometryService.feature_ids(gdf, "code") == [7.0, None]
+    assert GeometryService.feature_ids(gdf, "when") == ["2024-01-05 00:00:00", None]
+    pts = gpd.GeoDataFrame({"code": [None]}, geometry=[Point(3, 30)])
+    assert GeometryService.point_rows(pts, "code") == [(None, 30, 3)]

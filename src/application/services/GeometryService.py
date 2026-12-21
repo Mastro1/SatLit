@@ -92,9 +92,14 @@ class GeometryService:
     @staticmethod
     def shape_rows(gdf: gpd.GeoDataFrame, id_col: str | None = None) -> list:
         """[(geojson_geometry, properties)], one per row of an imported file."""
-        ids = gdf[id_col].tolist() if id_col else range(1, len(gdf) + 1)
         return [(geom.__geo_interface__, {'feature_id': fid, 'source': 'shapefile'})
-                for geom, fid in zip(gdf.geometry, ids)]
+                for geom, fid in zip(gdf.geometry, GeometryService.feature_ids(gdf, id_col))]
+
+    @staticmethod
+    def feature_ids(gdf: gpd.GeoDataFrame, id_col: str | None = None) -> list:
+        """One JSON-safe id per row: the id_col values (empty cells -> None),
+        or 1, 2, 3... without id_col. Shared by the export and the map preview."""
+        return [_plain(v) for v in gdf[id_col]] if id_col else list(range(1, len(gdf) + 1))
 
     @staticmethod
     def gadm_rows(gdf: gpd.GeoDataFrame, tolerance: float, name: str, admin_level: int) -> list:
@@ -113,8 +118,11 @@ class GeometryService:
 
 
 def _plain(value):
-    """numpy/pandas scalar -> plain Python value (JSON-safe for Earth Engine)."""
-    if isinstance(value, (int, float, str, bool, type(None))):
+    """numpy/pandas scalar -> plain Python value (JSON-safe for Earth Engine).
+    Empty cells (NaN, NaT) -> None: Earth Engine rejects NaN in a request."""
+    if value is None or value != value:  # only NaN / NaT differ from themselves
+        return None
+    if isinstance(value, (int, float, str, bool)):
         return value
     if hasattr(value, 'item'):
         return value.item()
