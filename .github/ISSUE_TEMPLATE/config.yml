@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 💬 Question or discussion
+    url: https://github.com/Mastro1/SatLit/discussions
+    about: Ask how to do something or share how you use SatLit

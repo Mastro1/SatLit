@@ -1,0 +1,32 @@
+name: 🐛 Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: SatLit version
+      description: Shown in Settings, under the Google Earth Engine section (e.g. 0.8.0)
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you expected, and what you got instead
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Satellite/dataset, region type, date range, and what you clicked
+      placeholder: |
+        1. Select CHIRPS v2 Daily
+        2. ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error message or logs
+      description: Paste any error shown in the app or terminal
+      render: text
