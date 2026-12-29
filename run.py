@@ -2,23 +2,31 @@ import sys
 import subprocess
 from pathlib import Path
 
-def resume_install():
-    """If the first install was interrupted, finish it and start again from the venv."""
+def run_in_venv():
+    """Start again with the project's own Python, finishing an interrupted install first."""
     import install
 
-    if not install.INCOMPLETE.exists():
-        return
-    print("The last installation did not finish. Resuming it...", flush=True)
     root = Path(__file__).parent
-    code = subprocess.call([sys.executable, str(root / "install.py"), "--from-runbat"])
-    if code == 0:
-        code = subprocess.call([str(install.get_venv_python()), str(root / "run.py"), *sys.argv[1:]])
-    sys.exit(code)
+    if install.INCOMPLETE.exists():
+        print("The last installation did not finish. Resuming it...", flush=True)
+        code = subprocess.call([sys.executable, str(root / "install.py"), "--from-runbat"])
+        if code:
+            sys.exit(code)
+    elif Path(sys.prefix) == install.VENV_DIR or not install.get_venv_python().exists():
+        sys.exit("SatLit is not installed correctly. Run install.py first, then try again.")
+    try:
+        sys.exit(subprocess.call([str(install.get_venv_python()), str(root / "run.py"), *sys.argv[1:]]))
+    except KeyboardInterrupt:
+        sys.exit(0)
 
 
 def main():
-    resume_install()
-    from streamlit.web import cli as stcli  # imported late: missing if the install was interrupted
+    if (Path(__file__).parent / ".venv" / ".install-incomplete").exists():
+        run_in_venv()
+    try:
+        from streamlit.web import cli as stcli
+    except ModuleNotFoundError:  # started with the system Python instead of the venv's
+        run_in_venv()
 
     # Resolve the path to the streamlit app
     app_path = Path(__file__).parent / "src" / "interface" / "app.py"

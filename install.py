@@ -126,11 +126,11 @@ def run_quietly(cmd, total=0):
     With `total` (number of packages) the line is a progress bar, otherwise a spinner.
     """
     process = subprocess.Popen(
-        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,  # venv explains failures on stdout
         text=True, encoding="utf-8", errors="replace",
     )
     lines = []
-    reader = threading.Thread(target=lambda: lines.extend(process.stderr), daemon=True)
+    reader = threading.Thread(target=lambda: lines.extend(process.stdout), daemon=True)
     reader.start()
 
     live = sys.stdout.isatty()  # the in-app updater captures the output: draw nothing there
@@ -337,7 +337,7 @@ def main():
     took = f"{minutes} min {seconds} s" if minutes else f"{seconds} s"
     print(f"\nSatLit is ready ({took}).")
     if not from_runbat:
-        print(f"Run the app: run  run.bat  (Windows) / python run.py  (any OS with venv active).")
+        print(f"Run the app: run  run.bat  (Windows) / python3 run.py  (macOS / Linux).")
 
 
 if __name__ == "__main__":

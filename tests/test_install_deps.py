@@ -85,9 +85,10 @@ def test_progress_follows_uv_output():
 
 
 def test_output_is_hidden_unless_the_command_fails(capfd):
-    code = "import sys; print('noise'); print('details', file=sys.stderr); sys.exit(int(sys.argv[1]))"
+    code = "import sys; print('details'); print('more', file=sys.stderr); sys.exit(int(sys.argv[1]))"
     install.run_quietly([install.sys.executable, "-c", code, "0"])
     assert capfd.readouterr() == ("", "")
     with pytest.raises(subprocess.CalledProcessError):
         install.run_quietly([install.sys.executable, "-c", code, "2"])
-    assert "details" in capfd.readouterr().err
+    shown = capfd.readouterr().err
+    assert "details" in shown and "more" in shown

@@ -77,6 +77,8 @@ This tool is especially useful for:
 
 - **OS**: Windows, macOS, or Linux
 - **Python**: 3.11 or higher
+  - **macOS (Apple Silicon)**: macOS 14 or newer, Python 3.11–3.13
+  - **Ubuntu/Debian**: run `sudo apt install python3-venv` first
 - **Google Earth Engine account** ([Sign up here — free for research](https://earthengine.google.com/signup/))
 
 ---
@@ -88,7 +90,6 @@ This is the easiest path and requires **no prior Python experience**.
 1. **Clone or download** the repository.
 2. **Double-click `run.bat`**.
    - On first run, it launches the installer automatically: creates a Python virtual environment and installs all dependencies.
-   - If the installation is interrupted, start `run.bat` again: it picks up where it stopped.
    - On subsequent runs, it simply activates the environment and launches the app.
 3. **Authenticate with Google Earth Engine** (first time only) — a browser window will open automatically asking you to authorize access.
 
@@ -106,15 +107,16 @@ cd SatLit
 
 **2. Run the installer**
 ```bash
-python install.py
+python3 install.py
 ```
 This creates a virtual environment and installs all dependencies.
 
-**3. Authenticate with Google Earth Engine** (first time only)
+**3. Start the app**
 ```bash
-python -c "import ee; ee.Authenticate()"
+python3 run.py
 ```
-Follow the browser prompt to authorize access. Your credentials will be cached locally.
+
+**4. Authenticate with Google Earth Engine** (first time only) — a browser window will open automatically asking you to authorize access.
 
 ---
 
@@ -125,7 +127,7 @@ Follow the browser prompt to authorize access. Your credentials will be cached l
 The easiest way is to use the provided launcher scripts, which handle environment setup automatically:
 
 - **Windows**: Double-click `run.bat`
-- **All platforms**: Run `python run.py`
+- **macOS / Linux**: Run `python3 run.py`
 
 Alternatively, launch manually:
 
