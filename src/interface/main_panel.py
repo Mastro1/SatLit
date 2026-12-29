@@ -6,6 +6,7 @@ Contains the primary extraction pipeline UI with 4 sections:
 3. Time Definition (WHEN) - Year and DOY selection
 4. Execution (HOW) - Run extraction
 """
+import html
 import streamlit as st
 import json
 from pathlib import Path
@@ -17,6 +18,7 @@ from src.infrastructure.configuration.SettingsService import SettingsService
 from src.application.services import ExtractionService, GeeService
 from src.application.services.GeometryService import GeometryService
 from src.infrastructure.persistence.HistoryManager import HistoryManager
+from src.infrastructure.persistence.PresetSerializer import pack_bands, unpack_bands
 from src.infrastructure.notifications.TaskWatcher import TaskWatcher
 from src.interface.map_utils import (
     create_base_map, add_geojson_overlay, add_markers, render_map,
@@ -114,6 +116,21 @@ def _maybe_add_pixel_grid(m, gdf):
 SIMPLIFY_STEPS = [0.0, 0.0001, 0.0002, 0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1]
 SIMPLIFY_DEFAULT_GADM = 0.01
 SIMPLIFY_DEFAULT_IMPORT = 0.0
+UNWEIGHTED_HELP = (
+    "Off (default): each pixel counts by the fraction of it inside the shape. "
+    "On: only pixels whose centre is inside the shape count, all equally. "
+    "Changes mean, sum and median only: max, min and first always ignore pixels "
+    "whose centre is outside, ticked or not. "
+    "Points are not affected. A shape that contains no pixel centre gets "
+    "an empty mean or median, and a sum of 0. "
+    "[GEE docs](https://developers.google.com/earth-engine/apidocs/ee-reducer-unweighted)"
+)
+REDUCER_HELP = (
+    "When extracting data over a shape or buffer, multiple pixels may fall within it. "
+    "The reducer defines how those pixel values are aggregated — e.g. &quot;mean&quot; averages all "
+    "pixel values within the shape, &quot;max&quot; takes the highest value, etc. "
+    "[GEE docs](https://developers.google.com/earth-engine/guides/reducers_reduce_region)"
+)
 
 
 def _simplify_label(tol):
@@ -239,6 +256,18 @@ def active_geometry_source() -> str:
     return "Points"
 
 
+def _roi_is_points() -> bool:
+    """True for the Points tab and for an imported file of points."""
+    source = active_geometry_source()
+    imported = st.session_state.get("imported_geodata") or {}
+    return source == "Points" or (source == "Shapefile" and imported.get("type") == "points")
+
+
+def _unweighted_bands(bands) -> list:
+    """The bands whose Unweighted box is ticked."""
+    return [b for b in bands if st.session_state.get(f"unweighted_{b}")]
+
+
 def snapshot_config_from_session() -> dict:
     """Build a portable extraction config from the current form session state."""
     satellites = load_satellites()
@@ -271,13 +300,6 @@ def snapshot_config_from_session() -> dict:
     }
 
     bands = st.session_state.get("selected_bands") or st.session_state.get("band_multiselect") or []
-    # Reducers are scoped to the currently selected bands only, so reducers
-    # remembered from a previously viewed dataset never leak into presets.
-    reducers = {
-        band: reducer
-        for band, reducer in (st.session_state.get("band_selections") or {}).items()
-        if band in bands
-    }
 
     # Only the active ROI source's data enters the snapshot; data parked in
     # inactive tabs stays in session state but is ignored here.
@@ -301,16 +323,17 @@ def snapshot_config_from_session() -> dict:
             extra["feature_id_column"] = id_col
 
     return {
-        **extra,
         "satellite": sat_id,
-        "bands": bands,
-        "reducers": reducers,
+        # Only the selected bands, so reducers remembered from a previously
+        # viewed dataset never leak into presets.
+        "bands": pack_bands(bands, st.session_state.get("band_selections") or {}, _unweighted_bands(bands)),
         "geometry_source": geometry_source,
         "num_points": len(snap_points),
         "selected_points": snap_points,
         "gadm_selection": snap_gadm,
         "gadm_regions": snap_regions,
         "uploaded_shapefile": snap_shapefile,
+        **extra,  # simplify_tolerance / feature_id_column: part of the region
         "dates": dates,
         "export_method": export_method,
         "output_format": "CSV",
@@ -344,7 +367,7 @@ def apply_loaded_settings():
             return
 
     # 2. Restore Bands (skip names missing from the current catalog)
-    bands_to_apply = list(loaded.get('bands') or [])
+    bands_to_apply, reducers, unweighted = unpack_bands(loaded)
     if selected_sat and bands_to_apply:
         available = {b['name'] for b in selected_sat.get('bands', [])}
         missing = [b for b in bands_to_apply if b not in available]
@@ -358,13 +381,14 @@ def apply_loaded_settings():
         st.session_state.band_multiselect = bands_to_apply
 
     # 3. Restore Reducers (Band Selections)
-    if loaded.get('reducers'):
-        reducers = dict(loaded['reducers'])
-        if bands_to_apply:
-            reducers = {k: v for k, v in reducers.items() if k in bands_to_apply}
-        st.session_state.band_selections = reducers
-        for band, reducer in reducers.items():
-            st.session_state[f"reducer_{band}"] = reducer
+    if bands_to_apply:
+        st.session_state.band_selections = {}
+    for band in bands_to_apply:
+        # The selectbox rejects unknown names (hand-edited files).
+        reducer = reducers[band] if reducers[band] in ExtractionService.REDUCERS else "mean"
+        st.session_state.band_selections[band] = reducer
+        st.session_state[f"reducer_{band}"] = reducer
+        st.session_state[f"unweighted_{band}"] = band in unweighted
 
     # 4. Restore ROI (Points, Shapefile, GADM)
     geo_source = loaded.get('geometry_source')
@@ -576,32 +600,47 @@ def render_data_source_section(satellites: list, loaded_settings: dict):
         
         # For each selected band, show reducer option
         if selected_bands:
-            st.markdown(
-                "**Reducer per Variable:** ", help="When extracting data over a shape or buffer, multiple pixels may fall within it. "
-                "The reducer defines how those pixel values are aggregated — e.g. &quot;mean&quot; averages all "
-                "pixel values within the shape, &quot;max&quot; takes the highest value, etc."
-            )
             reducers = list(ExtractionService.REDUCERS)
-            
-            for band_name in selected_bands:
-                col1, col2 = st.columns([2, 1])
-                with col1:
-                    # Find band info
-                    band_info = next((b for b in bands if b['name'] == band_name), {})
-                    units = band_info.get('units', '')
-                    desc = band_info.get('description', '')
-                    st.caption(f"**{band_name}** ({units}) - {desc[:50]}...")
-                with col2:
-                    _red_key = f"reducer_{band_name}"
-                    reducer = st.selectbox(
-                        f"Reducer",
-                        options=reducers,
-                        **({} if _red_key in st.session_state else {"index": 0}),
-                        key=_red_key,
-                        label_visibility="collapsed"
-                    )
-                    st.session_state.band_selections[band_name] = reducer
-        
+
+            # Widgets in a closed expander still run, so defaults apply unopened.
+            with st.expander("Reducer per Variable"):
+                # A point takes the value of its pixel, whatever the reducer.
+                is_points = _roi_is_points()
+                st.caption(
+                    "Not used for points: each point takes the value of its pixel." if is_points
+                    else "How the pixels inside a shape become one value.",
+                    help=REDUCER_HELP,
+                )
+                for band_name in selected_bands:
+                    col1, col2 = st.columns([4, 5], vertical_alignment="center")
+                    with col1:
+                        # Find band info
+                        band_info = next((b for b in bands if b['name'] == band_name), {})
+                        units = band_info.get('units', '')
+                        desc = band_info.get('description', '')
+                        short = desc if len(desc) <= 50 else f"{desc[:50]}..."
+                        # Native tooltip: hovering the text shows the full description.
+                        full = html.escape(" ".join(f"{band_name} ({units}) - {desc}".split()))
+                        st.caption(
+                            f'<span title="{full}"><b>{html.escape(band_name)}</b> '
+                            f'({html.escape(units)}) - {html.escape(short)}</span>',
+                            unsafe_allow_html=True,
+                        )
+                    with col2.container(horizontal=True, horizontal_alignment="right",
+                                        vertical_alignment="center"):
+                        _red_key = f"reducer_{band_name}"
+                        reducer = st.selectbox(
+                            f"Reducer",
+                            options=reducers,
+                            key=_red_key,
+                            label_visibility="collapsed",
+                            width=130,
+                            disabled=is_points,
+                        )
+                        st.session_state.band_selections[band_name] = reducer
+                        st.checkbox("Unweighted", key=f"unweighted_{band_name}", help=UNWEIGHTED_HELP,
+                                    disabled=is_points)
+
         st.session_state.selected_satellite = selected_satellite
         st.session_state.selected_bands = selected_bands
     else:
@@ -1487,15 +1526,9 @@ def run_extraction(settings_service: SettingsService, export_method: str):
                 st.error("Failed to build geometry from inputs")
                 return
 
-            # One reducer for all bands. Resolve through selected_bands in
-            # order, not raw dict order: band_selections keeps entries from
-            # previously viewed datasets, so values()[0] could be stale.
-            reducer_name = next(
-                (band_selections[b] for b in selected_bands if b in band_selections),
-                'mean',
-            )
             table = ExtractionService.build_table(
-                selected_satellite, selected_bands, reducer_name, date_config, geometry, features)
+                selected_satellite, selected_bands, band_selections, date_config, geometry, features,
+                unweighted=_unweighted_bands(selected_bands))
             columns = ExtractionService.column_order(
                 selected_satellite.get('isHourly', False),
                 _spatial_columns(geometry_source), selected_bands)
@@ -1518,8 +1551,6 @@ def run_extraction(settings_service: SettingsService, export_method: str):
                 HistoryManager().add_entry({
                     **snapshot_config_from_session(),
                     'satellite': selected_satellite['id'],
-                    'bands': selected_bands,
-                    'reducers': {b: r for b, r in band_selections.items() if b in selected_bands},
                     'dates': date_config,
                     'export_method': 'Drive',
                     'task_id': task.id,
@@ -1568,7 +1599,7 @@ def _spatial_columns(geometry_source):
         gdf = st.session_state['gadm_selection']['gdf']
         name_gid = [c for c in gdf.columns if c.startswith(('GID_', 'NAME_'))]
         return ['feature_id', 'country', 'admin_level', 'source'] + name_gid
-    if geometry_source == 'Points' or st.session_state['imported_geodata']['type'] == 'points':
+    if _roi_is_points():
         return ['point_id', 'latitude', 'longitude']
     return ['feature_id', 'source']
 

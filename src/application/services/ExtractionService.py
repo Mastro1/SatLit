@@ -38,9 +38,15 @@ def doy_ranges(start_doy: int, end_doy: int) -> list:
     return [(start_doy, 366), (1, end_doy)]  # cross-year season
 
 
-def build_table(satellite, bands, reducer_name, dates, geometry, features):
+def build_table(satellite, bands, reducers, dates, geometry, features, unweighted=()):
     """One row per (image, feature): date columns, the feature's properties
-    and the reduced value of each band. Returns an ee FeatureCollection."""
+    and the reduced value of each band. Returns an ee FeatureCollection.
+
+    reducers: {band: name in REDUCERS}; missing ones use mean.
+    unweighted: bands that count only pixels whose centre is inside the shape, all equally,
+    instead of weighting by covered fraction. Changes mean, sum and median;
+    max, min and first already work that way (checked in test_gee_golden.py).
+    """
     import ee
     collection = ee.ImageCollection(satellite['ee_collection_name'])
 
@@ -55,8 +61,16 @@ def build_table(satellite, bands, reducer_name, dates, geometry, features):
 
     collection = collection.filterBounds(geometry).select(bands)
 
-    # Unknown names fall back to mean.
-    reducer = getattr(ee.Reducer, reducer_name if reducer_name in REDUCERS else 'mean')()
+    # One reduceRegion per distinct (reducer, unweighted) pair, not per band.
+    bands_by_reducer = {}
+    for band in bands:
+        key = (reducers.get(band, 'mean'), band in unweighted)
+        bands_by_reducer.setdefault(key, []).append(band)
+
+    def make_reducer(name, is_unweighted):
+        reducer = getattr(ee.Reducer, name)()
+        return reducer.unweighted() if is_unweighted else reducer
+
     is_hourly = satellite.get('isHourly', False)
     scale = satellite.get('pixelSize', 1000)
 
@@ -74,14 +88,6 @@ def build_table(satellite, bands, reducer_name, dates, geometry, features):
         date = ee.Date(image.get('system:time_start'))
 
         def reduce_feature(feature):
-            # Keep scale fixed (no bestEffort): bestEffort can silently
-            # coarsen large polygons and change zonal statistics.
-            stats = image.reduceRegion(
-                reducer=reducer,
-                geometry=feature.geometry(),
-                scale=scale,
-                maxPixels=1e13,
-            )
             props = {
                 'date': date.format('YYYY-MM-dd'),
                 'year': date.get('year'),
@@ -96,8 +102,17 @@ def build_table(satellite, bands, reducer_name, dates, geometry, features):
                 props['time'] = date.format('HH:mm')
             # reduceRegion keys outputs by band name for simple reducers
             # (mean/sum/min/max/median/first), single- or multi-band.
-            for band in bands:
-                props[band] = stats.get(band)
+            for key, reducer_bands in bands_by_reducer.items():
+                # Keep scale fixed (no bestEffort): bestEffort can silently
+                # coarsen large polygons and change zonal statistics.
+                stats = image.select(reducer_bands).reduceRegion(
+                    reducer=make_reducer(*key),
+                    geometry=feature.geometry(),
+                    scale=scale,
+                    maxPixels=1e13,
+                )
+                for band in reducer_bands:
+                    props[band] = stats.get(band)
             return feature.set(props)
 
         return features.map(reduce_feature)

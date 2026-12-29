@@ -83,21 +83,27 @@ def _app(project):
 
 @functools.cache
 def _extract(name, tmp_dir):
+    return _run(CASES[name], tmp_dir)
+
+
+def _run(case, tmp_dir):
+    """case["reducers"] ({band: reducer}) replaces "band" (which means mean)."""
     from streamlit.testing.v1 import AppTest
 
-    case = CASES[name]
+    reducers = case.get("reducers") or {case["band"]: "mean"}
     sats = json.loads((ROOT / "config" / "satellites.json").read_text())["satellites"]
     state = {
         "selected_satellite": next(s for s in sats if s["id"] == case["sat"]),
-        "selected_bands": [case["band"]],
-        "band_selections": {case["band"]: "mean"},
+        "selected_bands": list(reducers),
+        "band_selections": reducers,
+        **{f"unweighted_{b}": True for b in case.get("unweighted", ())},
         "date_config": {"start_year": case["year"], "end_year": case["year"],
                         "start_doy": case["doy"][0], "end_doy": case["doy"][1]},
     }
     if "points" in case:
         state |= {"roi_method": "Point", "selected_points": case["points"]}
     elif "polygon" in case:
-        path = Path(tmp_dir) / f"{name}.geojson"
+        path = Path(tmp_dir) / "shape.geojson"
         path.write_text(json.dumps(case["polygon"]))
         state |= {"roi_method": "File", "uploaded_shapefile": str(path),
                   "imported_geodata": {"type": "shapes"}}
@@ -161,3 +167,71 @@ def test_chirps_matches_local_tif(tmp_path_factory):
     tif = _read_tif_pixel(TIF, CHIRPS_PT["lat"], CHIRPS_PT["lon"])  # band i = 2019 DOY i+1
     assert len(df) == 5
     np.testing.assert_allclose(df["precipitation"], tif[df["doy"] - 1], rtol=1e-6)
+
+
+def test_each_band_uses_its_own_reducer(tmp_path):
+    # Same shape and days as the golden mean of temperature_2m. The second
+    # band used to be reduced with the first band's reducer.
+    base = CASES["era5_land_daily_polygon"]
+    mixed = _run(base | {"reducers": {"temperature_2m": "mean", "skin_temperature": "max"}}, tmp_path)
+    alone = _run(base | {"reducers": {"skin_temperature": "max"}}, tmp_path)
+    golden = pd.read_csv(GOLDEN / "era5_land_daily_polygon.csv")
+    np.testing.assert_allclose(mixed["temperature_2m"], golden["temperature_2m"], rtol=1e-6)
+    np.testing.assert_allclose(mixed["skin_temperature"], alone["skin_temperature"], rtol=1e-6)
+
+
+def _box(west, south, east, north):
+    return {"type": "FeatureCollection", "features": [{
+        "type": "Feature", "properties": {},
+        "geometry": {"type": "Polygon", "coordinates": [[
+            [west, south], [east, south], [east, north], [west, north], [west, south]]]}}]}
+
+
+# 2.3 x 1.8 CHIRPS pixels: 6 pixels touched, 4 centres inside.
+CHIRPS_BOX = _box(40.6, -14.54, 40.715, -14.4505)
+CHIRPS_EDGES = [(lat, 40.725) for lat in (-14.475, -14.525)]  # touched, centre outside
+CHIRPS_CENTRES = [(lat, lon) for lat in (-14.475, -14.525) for lon in (40.625, 40.675)]
+
+
+def _chirps(reducer, unweighted, tmp_path, box=CHIRPS_BOX):
+    return _run(dict(sat="CHIRPS_V3_DAILY_RNL", reducers={"precipitation": reducer}, year=2019,
+                     doy=(6, 10), polygon=box, unweighted=["precipitation"] if unweighted else []), tmp_path)
+
+
+@pytest.mark.parametrize("reducer", ["mean", "sum", "median", "max", "min"])
+def test_unweighted_uses_pixel_centres(reducer, tmp_path):
+    """Unweighted equals plain numpy over the tif pixels whose centre is inside.
+    Weighted differs for mean/sum/median and is identical for max/min."""
+    if not TIF.exists():
+        pytest.skip(f"{TIF.name} not present")
+    unweighted = _chirps(reducer, True, tmp_path)
+    weighted = _chirps(reducer, False, tmp_path)
+    pixels = np.array([_read_tif_pixel(TIF, *c) for c in CHIRPS_CENTRES])[:, unweighted["doy"] - 1]
+    assert len(unweighted) == 5
+    np.testing.assert_allclose(unweighted["precipitation"], getattr(np, reducer)(pixels, axis=0), rtol=1e-6)
+    same = np.allclose(weighted["precipitation"], unweighted["precipitation"], rtol=1e-6)
+    assert same == (reducer in ("max", "min"))
+    if reducer == "max":
+        # Not a coincidence: on some day an edge pixel holds the higher value,
+        # and even the weighted max ignores it.
+        edges = np.array([_read_tif_pixel(TIF, *c) for c in CHIRPS_EDGES])[:, weighted["doy"] - 1]
+        assert (edges.max(axis=0) > weighted["precipitation"] + 0.1).any()
+
+
+def test_unweighted_is_per_band(tmp_path):
+    # Same reducer on both bands, only the second one unweighted.
+    base = CASES["era5_land_daily_polygon"] | {
+        "reducers": {"temperature_2m": "mean", "skin_temperature": "mean"}}
+    weighted = _run(base, tmp_path)
+    mixed = _run(base | {"unweighted": ["skin_temperature"]}, tmp_path)
+    np.testing.assert_allclose(mixed["temperature_2m"], weighted["temperature_2m"], rtol=1e-9)
+    assert not np.allclose(mixed["skin_temperature"], weighted["skin_temperature"], rtol=1e-6)
+
+
+def test_unweighted_shape_without_pixel_centre(tmp_path):
+    # As the checkbox help says: a sum of 0 (not empty), and an empty mean,
+    # where the weighted mean still returns the pixel's value.
+    tiny = _box(40.605, -14.465, 40.615, -14.455)
+    assert (_chirps("sum", True, tmp_path, tiny)["precipitation"] == 0).all()
+    assert "precipitation" not in _chirps("mean", True, tmp_path, tiny)  # all empty: no column
+    assert _chirps("mean", False, tmp_path, tiny)["precipitation"].notna().all()
