@@ -2,12 +2,16 @@ import sys
 import os
 import subprocess
 import platform
+import time
 from pathlib import Path
 
 MIN_PYTHON = (3, 11)  # required by the pinned numpy and pyproj
 UV_VERSION = "0.11.15"
 PROJECT_ROOT = Path(__file__).parent.resolve()
 VENV_DIR = PROJECT_ROOT / ".venv"
+# Present from the start of a first install until it succeeds. run.py resumes the
+# install when it finds this file. Installs made before it existed never have it.
+INCOMPLETE = VENV_DIR / ".install-incomplete"
 REQUIREMENTS = PROJECT_ROOT / "requirements.txt"
 APP_NAME = "SatLit"
 ICON_ICO = PROJECT_ROOT / "assets" / "favicon.ico"
@@ -70,12 +74,19 @@ def check_python_version():
 
 
 def ensure_venv():
-    if not VENV_DIR.exists():
-        print("Creating virtual environment...")
-        subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)], check=True)
-        print("  Done.")
+    print("[1/3] Preparing the Python environment...", flush=True)
+    if VENV_DIR.exists() and not INCOMPLETE.exists():
+        print("      Already there.")
+        return
+    VENV_DIR.mkdir(exist_ok=True)
+    INCOMPLETE.touch()
+    if get_venv_python().exists():
+        # Resuming: only pip can be missing. Rebuilding the venv would fail on
+        # Windows, where run.py may be running from its python.exe.
+        subprocess.run([str(get_venv_python()), "-m", "ensurepip"], check=True, stdout=subprocess.DEVNULL)
     else:
-        print("Virtual environment already exists.")
+        subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)], check=True)
+    print("      Done.")
 
 
 def get_venv_python():
@@ -92,22 +103,24 @@ def install_dependencies(python=None):
     if not REQUIREMENTS.exists():
         print("WARNING: requirements.txt not found, skipping dependency install.")
         return
-    print("Syncing dependencies... (might take a while)", flush=True)
     python = str(python or get_venv_python())
-    pip = [python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check"]
+    pip = [python, "-m", "pip", "install", "--disable-pip-version-check"]
+    lines = REQUIREMENTS.read_text(encoding="utf-8-sig").splitlines()
+    count = sum(1 for line in lines if line.strip() and not line.startswith("#"))
+    print("[2/3] Getting the fast installer (uv)...", flush=True)
     try:
         subprocess.run([*pip, f"uv=={UV_VERSION}"], check=True)
+        print(f"[3/3] Installing {count} packages (the first time can take a few minutes)...", flush=True)
         # --system-certs: trust the OS certificate store, as pip does (company proxies).
         subprocess.run(
             [python, "-m", "uv", "pip", "install", "--python", python,
-             "--system-certs", "--quiet", "-r", str(REQUIREMENTS)],
+             "--system-certs", "-r", str(REQUIREMENTS)],
             check=True,
         )
     except (subprocess.CalledProcessError, OSError):
-        print("  uv did not work here, using pip instead...", flush=True)
+        print("      uv did not work here, using pip instead (slower)...", flush=True)
         subprocess.run([*pip, "--upgrade", "pip"], check=True)
         subprocess.run([*pip, "-r", str(REQUIREMENTS)], check=True)
-    print("  Done.")
 
 
 def get_desktop() -> Path:
@@ -241,10 +254,18 @@ def main():
     print(f"Project root: {PROJECT_ROOT}\n")
 
     check_python_version()
-    ensure_venv()
-    install_dependencies()
+    start = time.monotonic()
+    try:
+        ensure_venv()
+        install_dependencies()
+    except (subprocess.CalledProcessError, OSError, KeyboardInterrupt) as e:
+        print(f"\nThe installation did not finish. ({e or 'Interrupted'})")
+        print("Check your internet connection, then start SatLit again the same way: it will pick up where it stopped.")
+        sys.exit(1)
+    INCOMPLETE.unlink(missing_ok=True)
 
-    print(f"\nInstallation complete.")
+    minutes, seconds = divmod(round(time.monotonic() - start), 60)
+    print(f"\nSatLit is ready ({minutes} min {seconds} s).")
     if not from_runbat:
         print(f"Run the app: run  run.bat  (Windows) / python run.py  (any OS with venv active).")
 

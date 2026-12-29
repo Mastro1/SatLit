@@ -114,6 +114,7 @@ class UpdateChecker:
             [sys.executable, str(self.repo_root / "install.py"), "--sync-deps"],
             capture_output=True,
             text=True,
+            errors="replace",
         )
         if result.returncode != 0:
             return False, f"Dependency install failed: {result.stderr[-300:]}"

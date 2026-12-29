@@ -32,3 +32,39 @@ def test_pip_failure_is_reported(monkeypatch):
     with pytest.raises(SystemExit) as e:
         install.main()
     assert e.value.code == 3
+
+
+@pytest.fixture
+def fake_venv(monkeypatch, tmp_path):
+    venv = tmp_path / ".venv"
+    monkeypatch.setattr(install, "VENV_DIR", venv)
+    monkeypatch.setattr(install, "INCOMPLETE", venv / ".install-incomplete")
+    monkeypatch.setattr(install.sys, "argv", ["install.py"])
+    return venv
+
+
+def test_first_install_is_marked_until_it_succeeds(monkeypatch, fake_venv):
+    def fail(cmd, **kwargs):
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(install.subprocess, "run", fail)
+    with pytest.raises(SystemExit):
+        install.main()
+    assert install.INCOMPLETE.exists()
+
+    monkeypatch.setattr(install.subprocess, "run", lambda cmd, **kwargs: None)
+    install.main()
+    assert not install.INCOMPLETE.exists()
+
+
+def test_existing_install_is_never_marked(monkeypatch, fake_venv):
+    # An offline re-run of install.py must not stop a working app from starting.
+    fake_venv.mkdir()
+
+    def fail(cmd, **kwargs):
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(install.subprocess, "run", fail)
+    with pytest.raises(SystemExit):
+        install.main()
+    assert not install.INCOMPLETE.exists()

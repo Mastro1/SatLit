@@ -88,6 +88,7 @@ This is the easiest path and requires **no prior Python experience**.
 1. **Clone or download** the repository.
 2. **Double-click `run.bat`**.
    - On first run, it launches the installer automatically: creates a Python virtual environment and installs all dependencies.
+   - If the installation is interrupted, start `run.bat` again: it picks up where it stopped.
    - On subsequent runs, it simply activates the environment and launches the app.
 3. **Authenticate with Google Earth Engine** (first time only) — a browser window will open automatically asking you to authorize access.
 
