@@ -188,7 +188,10 @@ Google     Local
 
 ## 📈 Roadmap
 
-- [ ] **Expand Dataset Catalog** — Integrate Sentinel-2, Landsat-8/9, and additional climate products.
+- [ ] **Raster Download** — Export images as GeoTIFF to Google Drive or local storage, in addition to time series.
+- [ ] **Image Preview** — View the selected satellite image on the map before extracting or downloading it.
+- [ ] **Sentinel-2 Support** — Dedicated extraction with cloud masking and built-in spectral indices such as NDVI.
+- [ ] **Expand Dataset Catalog** — Integrate Landsat-8/9 and additional climate products, and add search across the wider Earth Engine catalog.
 - [ ] **Spatial Masking** — Support for uploading and applying custom masks (e.g., crop masks, land cover layers) during extraction.
 - [x] **Full Session Restore** — Finalize "Reload Settings" to allow seamless recovery of complete previous work states.
 - [x] **Extraction Presets** — Local preset library with Load / Save / Import / Share (JSON file and clipboard), shipped in v0.3.0.

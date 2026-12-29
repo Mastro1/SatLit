@@ -4,6 +4,19 @@
 
 ## 🔴 High Priority
 
+- [ ] **Raster download** — export actual images (GeoTIFF), not only time series; today every export is a table
+  - [ ] Google Drive export for large areas (`ee.batch.Export.image.toDrive`)
+  - [ ] Local download for small areas (Earth Engine caps the size of direct downloads)
+  - [ ] Let the user choose bands, scale, CRS, and one image per date vs. a composite over the period
+
+- [ ] **Image preview** — show the selected image on the map before extracting or downloading
+  - [ ] Evaluate [geemap](https://github.com/gee-community/geemap) against adding Earth Engine tiles (`getMapId`) to the existing `folium` map, which needs no new dependency
+
+- [ ] **Sentinel-2 support** — needs its own extraction path, not just a new entry in `satellites.json`
+  - [ ] Cloud masking and scale/offset handling
+  - [ ] Built-in spectral indices (NDVI first, then others)
+  - [ ] Evaluate [geetools](https://github.com/gee-community/geetools), which offers `maskClouds`, `scaleAndOffset` and `spectralIndices`
+
 - [x] **Fix local download** — the local download feature must work end-to-end
   - [x] Allow the user to select the destination folder
   - [x] Allow the user to specify a custom filename
@@ -17,11 +30,14 @@
 
 - [ ] **Implement crop map** — add a crop map layer/tool
 
+- [ ] **Searchable GEE dataset catalog** — let users find datasets beyond the curated list, using [Earth-Engine-Catalog](https://github.com/opengeos/Earth-Engine-Catalog) (`gee_catalog.json`)
+  - [ ] It has titles, dates, extent, and keywords, but no bands, resolution, or scale factors: those must still come from Earth Engine or `satellites.json`
+
 - [ ] **Bitmask bands** — add possibility to apply bitmask to bands
 
-- [ ] **Modularize GEE calls into a `GeeService`** — move the ~38 inline `ee.` calls out of `interface/main_panel.py` and `interface/sidebar.py` into `src/application/services/GeeService.py` (same pattern as `GeometryService`)
-  - [ ] UI talks only to services, never to `ee` directly (thinner UI, testable without GEE)
-  - [ ] Prerequisite for the online demo (see below)
+- [x] **Modularize GEE calls into a `GeeService`** — move the ~38 inline `ee.` calls out of `interface/main_panel.py` and `interface/sidebar.py` into `src/application/services/GeeService.py` (same pattern as `GeometryService`)
+  - [x] UI talks only to services, never to `ee` directly (thinner UI, testable without GEE)
+  - [x] Prerequisite for the online demo (see below)
 
 ---
 
