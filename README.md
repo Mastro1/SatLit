@@ -4,7 +4,7 @@
 
 # 🌍 SatLit — GEE Data Extraction Dashboard
 
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-FF4B4B?logo=Streamlit&logoColor=white)](https://streamlit.io/)
 [![Google Earth Engine](https://img.shields.io/badge/Google%20Earth%20Engine-4285F4?logo=google-earth&logoColor=white)](https://earthengine.google.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -76,7 +76,9 @@ This tool is especially useful for:
 ### Requirements
 
 - **OS**: Windows, macOS, or Linux
-- **Python**: 3.8 or higher
+- **Python**: 3.11 or higher
+  - **macOS (Apple Silicon)**: macOS 14 or newer, Python 3.11–3.13
+  - **Ubuntu/Debian**: run `sudo apt install python3-venv` first
 - **Google Earth Engine account** ([Sign up here — free for research](https://earthengine.google.com/signup/))
 
 ---
@@ -105,15 +107,16 @@ cd SatLit
 
 **2. Run the installer**
 ```bash
-python install.py
+python3 install.py
 ```
 This creates a virtual environment and installs all dependencies.
 
-**3. Authenticate with Google Earth Engine** (first time only)
+**3. Start the app**
 ```bash
-python -c "import ee; ee.Authenticate()"
+python3 run.py
 ```
-Follow the browser prompt to authorize access. Your credentials will be cached locally.
+
+**4. Authenticate with Google Earth Engine** (first time only) — a browser window will open automatically asking you to authorize access.
 
 ---
 
@@ -124,7 +127,7 @@ Follow the browser prompt to authorize access. Your credentials will be cached l
 The easiest way is to use the provided launcher scripts, which handle environment setup automatically:
 
 - **Windows**: Double-click `run.bat`
-- **All platforms**: Run `python run.py`
+- **macOS / Linux**: Run `python3 run.py`
 
 Alternatively, launch manually:
 

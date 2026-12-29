@@ -1,12 +1,22 @@
 import sys
 import os
+import re
+import math
+import shutil
+import itertools
 import subprocess
 import platform
+import threading
+import time
 from pathlib import Path
 
-MIN_PYTHON = (3, 8)
+MIN_PYTHON = (3, 11)  # required by the pinned numpy and pyproj
+UV_VERSION = "0.11.15"
 PROJECT_ROOT = Path(__file__).parent.resolve()
 VENV_DIR = PROJECT_ROOT / ".venv"
+# Present from the start of a first install until it succeeds. run.py resumes the
+# install when it finds this file. Installs made before it existed never have it.
+INCOMPLETE = VENV_DIR / ".install-incomplete"
 REQUIREMENTS = PROJECT_ROOT / "requirements.txt"
 APP_NAME = "SatLit"
 ICON_ICO = PROJECT_ROOT / "assets" / "favicon.ico"
@@ -69,12 +79,19 @@ def check_python_version():
 
 
 def ensure_venv():
-    if not VENV_DIR.exists():
-        print("Creating virtual environment...")
-        subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)], check=True)
-        print("  Done.")
+    print("[1/3] Preparing the Python environment...", flush=True)
+    if VENV_DIR.exists() and not INCOMPLETE.exists():
+        print("      Already there.")
+        return
+    VENV_DIR.mkdir(exist_ok=True)
+    INCOMPLETE.touch()
+    if get_venv_python().exists():
+        # Resuming: only pip can be missing. Rebuilding the venv would fail on
+        # Windows, where run.py may be running from its python.exe.
+        run_quietly([str(get_venv_python()), "-m", "ensurepip"])
     else:
-        print("Virtual environment already exists.")
+        run_quietly([sys.executable, "-m", "venv", str(VENV_DIR)])
+    print("      Done.")
 
 
 def get_venv_python():
@@ -83,21 +100,96 @@ def get_venv_python():
     return VENV_DIR / "bin" / "python"
 
 
-def install_dependencies():
+def progress(lines, installed, total, elapsed):
+    """Turn uv's output so far into (fraction done, label) for the progress bar.
+
+    Downloading counts for the first 80%, installing for the rest.
+    """
+    if installed or any(line.startswith("Prepared") for line in lines):
+        return 0.8 + 0.2 * min(installed / total, 1), "Installing"
+    text = "\n".join(lines)
+    sizes = {name: float(mb) for name, mb in re.findall(r"^Downloading (\S+) \(([\d.]+)MiB\)", text, re.M)}
+    if not sizes:
+        return 0, "Preparing"
+    size = sum(sizes.values())
+    done = sum(sizes.get(name, 0) for name in re.findall(r"^ Downloaded (\S+)", text, re.M))
+    # ponytail: uv downloads everything at once and only reports finished packages, so
+    # until those arrive the bar follows an estimate at 3 MB/s that slows down and never
+    # passes 75%. Real byte counts would need uv's own, much busier, progress bars.
+    estimate = 0.75 * (1 - math.exp(-3 * elapsed / size))
+    return max(0.8 * done / size, estimate), f"Downloading {size:.0f} MB"
+
+
+def run_quietly(cmd, total=0):
+    """Run cmd showing one live line instead of its output, which is printed only on failure.
+
+    With `total` (number of packages) the line is a progress bar, otherwise a spinner.
+    """
+    process = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,  # venv explains failures on stdout
+        text=True, encoding="utf-8", errors="replace",
+    )
+    lines = []
+    reader = threading.Thread(target=lambda: lines.extend(process.stdout), daemon=True)
+    reader.start()
+
+    live = sys.stdout.isatty()  # the in-app updater captures the output: draw nothing there
+    width = min(shutil.get_terminal_size().columns - 1, 78)  # a wrapped line cannot be redrawn
+    before = count_installed()
+    start = time.monotonic()
+    for spin in itertools.cycle("|/-\\"):
+        if process.poll() is not None:
+            break
+        if live:
+            text = f"      {spin} "
+            if total:
+                fraction, label = progress(list(lines), count_installed() - before, total, time.monotonic() - start)
+                filled = int(fraction * 30)
+                text += f"{'█' * filled}{'░' * (30 - filled)} {fraction:4.0%}  {label}"
+            print("\r" + text[:width].ljust(width), end="", flush=True)
+        time.sleep(0.15)
+    reader.join()
+    if live:
+        print("\r" + " " * width + "\r", end="", flush=True)
+
+    if process.returncode:
+        print("".join(lines), file=sys.stderr, flush=True)
+        raise subprocess.CalledProcessError(process.returncode, cmd)
+
+
+def count_installed():
+    folders = [*VENV_DIR.glob("Lib/site-packages"), *VENV_DIR.glob("lib/python*/site-packages")]
+    return len({info.name for folder in folders for info in folder.glob("*.dist-info")})
+
+
+def install_dependencies(python=None):
+    """Install requirements.txt into `python` (default: the project venv).
+
+    Uses uv for speed and falls back to pip if uv cannot be installed or fails.
+    """
     if not REQUIREMENTS.exists():
         print("WARNING: requirements.txt not found, skipping dependency install.")
         return
-    print("Syncing dependencies... (might take a while)")
-    venv_python = get_venv_python()
-    subprocess.run(
-        [str(venv_python), "-m", "pip", "install", "--upgrade", "pip", "--quiet"],
-        check=True,
-    )
-    subprocess.run(
-        [str(venv_python), "-m", "pip", "install", "-r", str(REQUIREMENTS), "--quiet"],
-        check=True,
-    )
-    print("  Done.")
+    python = str(python or get_venv_python())
+    pip = [python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check"]
+    lines = REQUIREMENTS.read_text(encoding="utf-8-sig").splitlines()
+    total = sum(1 for line in lines if line.strip() and not line.startswith("#"))
+    print("[2/3] Getting the fast installer (uv)...", flush=True)
+    try:
+        run_quietly([*pip, f"uv=={UV_VERSION}"])
+        print("      Done.")
+        print("[3/3] Installing SatLit's packages (the first time can take a few minutes)...", flush=True)
+        # --system-certs: trust the OS certificate store, as pip does (company proxies).
+        run_quietly(
+            [python, "-m", "uv", "pip", "install", "--python", python,
+             "--system-certs", "-r", str(REQUIREMENTS)],
+            total,
+        )
+    except (subprocess.CalledProcessError, OSError):
+        print("      uv did not work here, using pip instead (slower)...", flush=True)
+        run_quietly([*pip, "--upgrade", "pip"])
+        run_quietly([*pip, "-r", str(REQUIREMENTS)])
+    print("      Done.")
 
 
 def get_desktop() -> Path:
@@ -217,6 +309,13 @@ def main():
         create_shortcut(force=True)
         return
 
+    if "--sync-deps" in sys.argv:  # used by the in-app updater
+        try:
+            install_dependencies(sys.executable)
+        except subprocess.CalledProcessError as e:
+            sys.exit(e.returncode)
+        return
+
     from_runbat = "--from-runbat" in sys.argv
 
     print_banner()
@@ -224,12 +323,21 @@ def main():
     print(f"Project root: {PROJECT_ROOT}\n")
 
     check_python_version()
-    ensure_venv()
-    install_dependencies()
+    start = time.monotonic()
+    try:
+        ensure_venv()
+        install_dependencies()
+    except (subprocess.CalledProcessError, OSError, KeyboardInterrupt) as e:
+        print(f"\nThe installation did not finish. ({e or 'Interrupted'})")
+        print("Check your internet connection, then start SatLit again the same way: it will pick up where it stopped.")
+        sys.exit(1)
+    INCOMPLETE.unlink(missing_ok=True)
 
-    print(f"\nInstallation complete.")
+    minutes, seconds = divmod(round(time.monotonic() - start), 60)
+    took = f"{minutes} min {seconds} s" if minutes else f"{seconds} s"
+    print(f"\nSatLit is ready ({took}).")
     if not from_runbat:
-        print(f"Run the app: run  run.bat  (Windows) / python run.py  (any OS with venv active).")
+        print(f"Run the app: run  run.bat  (Windows) / python3 run.py  (macOS / Linux).")
 
 
 if __name__ == "__main__":
