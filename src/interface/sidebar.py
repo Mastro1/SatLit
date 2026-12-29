@@ -166,17 +166,6 @@ def settings_dialog(settings_service):
 
     new_cache = _render_cache_section(settings_service)
 
-    st.markdown("### Defaults")
-
-    # Default reducer
-    reducers = ['mean', 'sum', 'max', 'min', 'median']
-    current_reducer = settings_service.get_setting("defaults", "default_reducer", "mean")
-    new_reducer = st.selectbox(
-        "Default Reducer",
-        options=reducers,
-        index=reducers.index(current_reducer) if current_reducer in reducers else 0
-    )
-
     st.markdown("### Notifications")
     notify_enabled = st.checkbox(
         "Desktop notification when a task finishes",
@@ -203,7 +192,6 @@ def settings_dialog(settings_service):
             settings_service.update_setting("gee", "drive_folder", new_drive_folder)
             settings_service.update_setting("paths", "download_folder_local", new_local_path)
             settings_service.update_setting("paths", "cache_folder", new_cache)
-            settings_service.update_setting("defaults", "default_reducer", new_reducer)
             settings_service.update_setting("notifications", "enabled", notify_enabled)
             settings_service.update_setting("notifications", "poll_interval_seconds", int(poll_interval))
             get_task_watcher().configure(notify_enabled, poll_interval)
@@ -510,7 +498,7 @@ def _render_import_preset(manager: PresetManager):
             "Paste preset JSON",
             height=140,
             key="preset_paste_text",
-            placeholder='{"schema_version": 1, "type": "gee_extraction_preset", ...}',
+            placeholder='{"schema_version": 2, "type": "gee_extraction_preset", ...}',
         )
         if st.button("Import paste", use_container_width=True, key="btn_parse_preset_paste"):
             text = (pasted or "").strip()

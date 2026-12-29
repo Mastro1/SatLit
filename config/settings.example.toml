@@ -6,11 +6,6 @@ drive_folder = "GEE_Exports"
 download_folder_local = "./downloads"
 cache_folder = "./.cache/"
 
-[defaults]
-default_satellite = "MODIS_MOD13Q1_061"
-default_method = "Drive"
-default_reducer = "mean"
-
 [notifications]
 enabled = true
 poll_interval_seconds = 60

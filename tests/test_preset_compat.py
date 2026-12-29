@@ -16,7 +16,9 @@ from src.infrastructure.persistence.PresetSerializer import (
     PresetValidationError,
     config_from_history_or_session,
     from_share_payload,
+    pack_bands,
     to_share_payload,
+    unpack_bands,
 )
 from src.interface.main_panel import (
     _snap_tolerance,
@@ -181,3 +183,78 @@ def test_snap_tolerance_to_nearest_step():
 def test_garbage_still_rejected():
     with pytest.raises(PresetValidationError):
         from_share_payload({"unrelated": True})
+
+
+OLD_BANDS = {"bands": ["NDVI", "EVI"], "reducers": {"NDVI": "mean", "EVI": "max"}}  # up to v0.8.1
+NEW_BANDS = {"bands": {"NDVI": {}, "EVI": {"reducer": "max", "unweighted": True}}}
+
+
+def test_bands_leave_out_defaults_and_round_trip():
+    packed = pack_bands(["NDVI", "EVI"], {"NDVI": "mean", "EVI": "max", "other": "sum"}, ["EVI"])
+    assert packed == NEW_BANDS["bands"]
+    assert unpack_bands({"bands": packed}) == (["NDVI", "EVI"], {"NDVI": "mean", "EVI": "max"}, ["EVI"])
+
+
+def test_old_bands_are_read_and_shared_in_the_new_format():
+    assert unpack_bands(OLD_BANDS) == (["NDVI", "EVI"], {"NDVI": "mean", "EVI": "max"}, [])
+    payload = to_share_payload({"name": "x", "config": {"satellite": "MODIS_MOD13Q1_061", **OLD_BANDS}})
+    assert payload["schema_version"] == 2  # v1 apps must refuse it, not lose the reducers
+    assert payload["config"]["bands"] == {"NDVI": {}, "EVI": {"reducer": "max"}}
+    assert "reducers" not in payload["config"]
+
+
+def _apply():
+    from src.interface.main_panel import _unweighted_bands, apply_loaded_settings
+    import streamlit as st
+    apply_loaded_settings()
+    st.session_state["result"] = _unweighted_bands(["NDVI", "EVI"])
+
+
+@pytest.mark.parametrize("saved, reducers, unweighted", [
+    (OLD_BANDS, {"NDVI": "mean", "EVI": "max"}, []),
+    (NEW_BANDS, {"NDVI": "mean", "EVI": "max"}, ["EVI"]),
+    ({"bands": {"NDVI": {}, "EVI": {"reducer": "junk"}}}, {"NDVI": "mean", "EVI": "mean"}, []),
+])
+def test_loading_old_and_new_bands(saved, reducers, unweighted):
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_function(_apply, default_timeout=60)
+    # On screen before loading: must not survive it.
+    at.session_state["unweighted_NDVI"] = True
+    at.session_state["reducer_NDVI"] = "sum"
+    at.session_state["loaded_settings"] = {"satellite": "MODIS_MOD13Q1_061", **saved}
+    at.run()
+    assert not at.exception
+    assert at.session_state["result"] == unweighted
+    assert at.session_state["band_selections"] == reducers
+    assert at.session_state["reducer_NDVI"] == "mean"
+
+
+def _render_bands():
+    from src.interface.main_panel import load_satellites, render_data_source_section
+    render_data_source_section(load_satellites(), {})
+
+
+def test_reducer_controls_are_blocked_for_points_only():
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_function(_render_bands, default_timeout=60)
+    at.session_state["satellite_selector"] = "MODIS MOD13Q1 v6.1 (16-Day)"
+    at.session_state["band_multiselect"] = ["NDVI"]
+    at.session_state["reducer_NDVI"] = "max"
+    at.session_state["unweighted_NDVI"] = True
+    for roi, imported, blocked in [
+        ("GADM", None, False),
+        ("Point", None, True),
+        ("File", {"type": "shapes"}, False),
+        ("File", {"type": "points"}, True),
+        ("GADM", {"type": "points"}, False),  # parked in the inactive File tab
+    ]:
+        at.session_state["roi_method"] = roi
+        at.session_state["imported_geodata"] = imported
+        at.run()
+        assert not at.exception
+        reducer, unweighted = at.selectbox(key="reducer_NDVI"), at.checkbox(key="unweighted_NDVI")
+        assert (reducer.disabled, unweighted.disabled) == (blocked, blocked), (roi, imported)
+        # The choice survives a visit to the Points tab.
+        assert (reducer.value, unweighted.value) == ("max", True)

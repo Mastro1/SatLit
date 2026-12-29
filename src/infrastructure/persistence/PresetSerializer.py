@@ -7,7 +7,9 @@ import re
 from typing import Any
 
 PRESET_TYPE = "gee_extraction_preset"
-SUPPORTED_SCHEMA_VERSION = 1
+# 2: bands became {name: options}. Version 1 apps would silently lose the
+# reducers, so the bump makes them refuse the preset instead.
+SUPPORTED_SCHEMA_VERSION = 2
 
 _NOT_A_PRESET = (
     "That doesn't look like a preset. Export again from Presets → Share, or paste the full JSON."
@@ -16,20 +18,18 @@ _NOT_A_PRESET = (
 CONFIG_KEYS = (
     "satellite",
     "bands",
-    "reducers",
     "geometry_source",
     "selected_points",
     "gadm_selection",
     "gadm_regions",
+    "simplify_tolerance",
+    "feature_id_column",
     "dates",
     "export_method",
     "output_format",
     "custom_filename",
     "shapefile_required",
     "num_points",
-    # Added after schema v1 shipped: optional, older app versions drop them.
-    "simplify_tolerance",
-    "feature_id_column",
 )
 
 STRIP_FROM_CONFIG = {
@@ -50,6 +50,39 @@ STRIP_FROM_CONFIG = {
 
 class PresetValidationError(ValueError):
     """Raised when a share payload cannot be turned into a preset."""
+
+
+def pack_bands(bands, reducers: dict, unweighted=()) -> dict:
+    """{band: options}, options holding only what differs from the defaults:
+    {"NDVI": {}, "EVI": {"reducer": "max", "unweighted": True}}.
+
+    Saved files rely on "missing = mean, weighted": never change those defaults.
+    """
+    packed = {}
+    for band in bands:
+        options = packed[band] = {}
+        if reducers.get(band, "mean") != "mean":
+            options["reducer"] = reducers[band]
+        if band in unweighted:
+            options["unweighted"] = True
+    return packed
+
+
+def unpack_bands(config: dict) -> tuple[list, dict, list]:
+    """(bands, {band: reducer}, unweighted bands) from a saved config.
+
+    Also reads the format used up to v0.8.1: "bands" a list of names, reducers
+    in a separate "reducers" dict, always weighted.
+    """
+    bands = config.get("bands") or {}
+    if isinstance(bands, list):  # format up to v0.8.1
+        reducers = config.get("reducers") or {}
+        bands = {b: {"reducer": reducers.get(b, "mean")} for b in bands}
+    return (
+        list(bands),
+        {b: options.get("reducer", "mean") for b, options in bands.items()},
+        [b for b, options in bands.items() if options.get("unweighted")],
+    )
 
 
 def sanitize_filename(name: str) -> str:
@@ -91,11 +124,7 @@ def config_from_history_or_session(entry: dict, keep_path: bool = False) -> dict
     if "satellite" not in config or not config["satellite"]:
         raise PresetValidationError("A preset needs a satellite.")
 
-    if "bands" not in config or not isinstance(config.get("bands"), list):
-        config["bands"] = list(config.get("bands") or [])
-
-    if "reducers" not in config or not isinstance(config.get("reducers"), dict):
-        config["reducers"] = dict(config.get("reducers") or {})
+    config["bands"] = pack_bands(*unpack_bands(source))
 
     if "selected_points" not in config or not isinstance(config.get("selected_points"), list):
         config["selected_points"] = list(config.get("selected_points") or [])
@@ -273,7 +302,7 @@ def _sat_and_years(config: dict) -> tuple:
 def preview_summary(name: str, config: dict) -> dict:
     """Compact fields for the import preview UI."""
     sat, start, end = _sat_and_years(config)
-    bands = config.get("bands") or []
+    bands, _, _ = unpack_bands(config)
     return {
         "name": name,
         "satellite": config.get("satellite"),
