@@ -4,7 +4,8 @@ import subprocess
 import platform
 from pathlib import Path
 
-MIN_PYTHON = (3, 8)
+MIN_PYTHON = (3, 11)  # required by the pinned numpy and pyproj
+UV_VERSION = "0.11.15"
 PROJECT_ROOT = Path(__file__).parent.resolve()
 VENV_DIR = PROJECT_ROOT / ".venv"
 REQUIREMENTS = PROJECT_ROOT / "requirements.txt"
@@ -83,20 +84,29 @@ def get_venv_python():
     return VENV_DIR / "bin" / "python"
 
 
-def install_dependencies():
+def install_dependencies(python=None):
+    """Install requirements.txt into `python` (default: the project venv).
+
+    Uses uv for speed and falls back to pip if uv cannot be installed or fails.
+    """
     if not REQUIREMENTS.exists():
         print("WARNING: requirements.txt not found, skipping dependency install.")
         return
-    print("Syncing dependencies... (might take a while)")
-    venv_python = get_venv_python()
-    subprocess.run(
-        [str(venv_python), "-m", "pip", "install", "--upgrade", "pip", "--quiet"],
-        check=True,
-    )
-    subprocess.run(
-        [str(venv_python), "-m", "pip", "install", "-r", str(REQUIREMENTS), "--quiet"],
-        check=True,
-    )
+    print("Syncing dependencies... (might take a while)", flush=True)
+    python = str(python or get_venv_python())
+    pip = [python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check"]
+    try:
+        subprocess.run([*pip, f"uv=={UV_VERSION}"], check=True)
+        # --system-certs: trust the OS certificate store, as pip does (company proxies).
+        subprocess.run(
+            [python, "-m", "uv", "pip", "install", "--python", python,
+             "--system-certs", "--quiet", "-r", str(REQUIREMENTS)],
+            check=True,
+        )
+    except (subprocess.CalledProcessError, OSError):
+        print("  uv did not work here, using pip instead...", flush=True)
+        subprocess.run([*pip, "--upgrade", "pip"], check=True)
+        subprocess.run([*pip, "-r", str(REQUIREMENTS)], check=True)
     print("  Done.")
 
 
@@ -215,6 +225,13 @@ def create_shortcut(force: bool = False):
 def main():
     if "--create-shortcut-only" in sys.argv:
         create_shortcut(force=True)
+        return
+
+    if "--sync-deps" in sys.argv:  # used by the in-app updater
+        try:
+            install_dependencies(sys.executable)
+        except subprocess.CalledProcessError as e:
+            sys.exit(e.returncode)
         return
 
     from_runbat = "--from-runbat" in sys.argv

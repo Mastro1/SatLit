@@ -109,14 +109,14 @@ class UpdateChecker:
         except Exception as e:
             return False, f"Unexpected error during pull: {e}"
 
-        requirements = self.repo_root / "requirements.txt"
+        # Run the freshly pulled installer, so its install logic is the new version's.
         result = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-r", str(requirements), "--quiet"],
+            [sys.executable, str(self.repo_root / "install.py"), "--sync-deps"],
             capture_output=True,
             text=True,
         )
         if result.returncode != 0:
-            return False, f"pip install failed: {result.stderr[:300]}"
+            return False, f"Dependency install failed: {result.stderr[-300:]}"
 
         return True, "Update complete. Restarting..."
 

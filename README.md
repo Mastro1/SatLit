@@ -4,7 +4,7 @@
 
 # 🌍 SatLit — GEE Data Extraction Dashboard
 
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-FF4B4B?logo=Streamlit&logoColor=white)](https://streamlit.io/)
 [![Google Earth Engine](https://img.shields.io/badge/Google%20Earth%20Engine-4285F4?logo=google-earth&logoColor=white)](https://earthengine.google.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -76,7 +76,7 @@ This tool is especially useful for:
 ### Requirements
 
 - **OS**: Windows, macOS, or Linux
-- **Python**: 3.8 or higher
+- **Python**: 3.11 or higher
 - **Google Earth Engine account** ([Sign up here — free for research](https://earthengine.google.com/signup/))
 
 ---
