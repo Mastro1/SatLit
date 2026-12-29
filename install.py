@@ -1,7 +1,12 @@
 import sys
 import os
+import re
+import math
+import shutil
+import itertools
 import subprocess
 import platform
+import threading
 import time
 from pathlib import Path
 
@@ -83,9 +88,9 @@ def ensure_venv():
     if get_venv_python().exists():
         # Resuming: only pip can be missing. Rebuilding the venv would fail on
         # Windows, where run.py may be running from its python.exe.
-        subprocess.run([str(get_venv_python()), "-m", "ensurepip"], check=True, stdout=subprocess.DEVNULL)
+        run_quietly([str(get_venv_python()), "-m", "ensurepip"])
     else:
-        subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)], check=True)
+        run_quietly([sys.executable, "-m", "venv", str(VENV_DIR)])
     print("      Done.")
 
 
@@ -93,6 +98,68 @@ def get_venv_python():
     if platform.system() == "Windows":
         return VENV_DIR / "Scripts" / "python.exe"
     return VENV_DIR / "bin" / "python"
+
+
+def progress(lines, installed, total, elapsed):
+    """Turn uv's output so far into (fraction done, label) for the progress bar.
+
+    Downloading counts for the first 80%, installing for the rest.
+    """
+    if installed or any(line.startswith("Prepared") for line in lines):
+        return 0.8 + 0.2 * min(installed / total, 1), "Installing"
+    text = "\n".join(lines)
+    sizes = {name: float(mb) for name, mb in re.findall(r"^Downloading (\S+) \(([\d.]+)MiB\)", text, re.M)}
+    if not sizes:
+        return 0, "Preparing"
+    size = sum(sizes.values())
+    done = sum(sizes.get(name, 0) for name in re.findall(r"^ Downloaded (\S+)", text, re.M))
+    # ponytail: uv downloads everything at once and only reports finished packages, so
+    # until those arrive the bar follows an estimate at 3 MB/s that slows down and never
+    # passes 75%. Real byte counts would need uv's own, much busier, progress bars.
+    estimate = 0.75 * (1 - math.exp(-3 * elapsed / size))
+    return max(0.8 * done / size, estimate), f"Downloading {size:.0f} MB"
+
+
+def run_quietly(cmd, total=0):
+    """Run cmd showing one live line instead of its output, which is printed only on failure.
+
+    With `total` (number of packages) the line is a progress bar, otherwise a spinner.
+    """
+    process = subprocess.Popen(
+        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace",
+    )
+    lines = []
+    reader = threading.Thread(target=lambda: lines.extend(process.stderr), daemon=True)
+    reader.start()
+
+    live = sys.stdout.isatty()  # the in-app updater captures the output: draw nothing there
+    width = min(shutil.get_terminal_size().columns - 1, 78)  # a wrapped line cannot be redrawn
+    before = count_installed()
+    start = time.monotonic()
+    for spin in itertools.cycle("|/-\\"):
+        if process.poll() is not None:
+            break
+        if live:
+            text = f"      {spin} "
+            if total:
+                fraction, label = progress(list(lines), count_installed() - before, total, time.monotonic() - start)
+                filled = int(fraction * 30)
+                text += f"{'█' * filled}{'░' * (30 - filled)} {fraction:4.0%}  {label}"
+            print("\r" + text[:width].ljust(width), end="", flush=True)
+        time.sleep(0.15)
+    reader.join()
+    if live:
+        print("\r" + " " * width + "\r", end="", flush=True)
+
+    if process.returncode:
+        print("".join(lines), file=sys.stderr, flush=True)
+        raise subprocess.CalledProcessError(process.returncode, cmd)
+
+
+def count_installed():
+    folders = [*VENV_DIR.glob("Lib/site-packages"), *VENV_DIR.glob("lib/python*/site-packages")]
+    return len({info.name for folder in folders for info in folder.glob("*.dist-info")})
 
 
 def install_dependencies(python=None):
@@ -104,23 +171,25 @@ def install_dependencies(python=None):
         print("WARNING: requirements.txt not found, skipping dependency install.")
         return
     python = str(python or get_venv_python())
-    pip = [python, "-m", "pip", "install", "--disable-pip-version-check"]
+    pip = [python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check"]
     lines = REQUIREMENTS.read_text(encoding="utf-8-sig").splitlines()
-    count = sum(1 for line in lines if line.strip() and not line.startswith("#"))
+    total = sum(1 for line in lines if line.strip() and not line.startswith("#"))
     print("[2/3] Getting the fast installer (uv)...", flush=True)
     try:
-        subprocess.run([*pip, f"uv=={UV_VERSION}"], check=True)
-        print(f"[3/3] Installing {count} packages (the first time can take a few minutes)...", flush=True)
+        run_quietly([*pip, f"uv=={UV_VERSION}"])
+        print("      Done.")
+        print("[3/3] Installing SatLit's packages (the first time can take a few minutes)...", flush=True)
         # --system-certs: trust the OS certificate store, as pip does (company proxies).
-        subprocess.run(
+        run_quietly(
             [python, "-m", "uv", "pip", "install", "--python", python,
              "--system-certs", "-r", str(REQUIREMENTS)],
-            check=True,
+            total,
         )
     except (subprocess.CalledProcessError, OSError):
         print("      uv did not work here, using pip instead (slower)...", flush=True)
-        subprocess.run([*pip, "--upgrade", "pip"], check=True)
-        subprocess.run([*pip, "-r", str(REQUIREMENTS)], check=True)
+        run_quietly([*pip, "--upgrade", "pip"])
+        run_quietly([*pip, "-r", str(REQUIREMENTS)])
+    print("      Done.")
 
 
 def get_desktop() -> Path:
@@ -265,7 +334,8 @@ def main():
     INCOMPLETE.unlink(missing_ok=True)
 
     minutes, seconds = divmod(round(time.monotonic() - start), 60)
-    print(f"\nSatLit is ready ({minutes} min {seconds} s).")
+    took = f"{minutes} min {seconds} s" if minutes else f"{seconds} s"
+    print(f"\nSatLit is ready ({took}).")
     if not from_runbat:
         print(f"Run the app: run  run.bat  (Windows) / python run.py  (any OS with venv active).")
 
